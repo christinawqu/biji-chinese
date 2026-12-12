@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>笔记 · Bǐjì — Chinese Learning Notebook</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;600;700&family=Noto+Serif+SC:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Navigation Sidebar -->
+    <aside class="sidebar" aria-label="Primary navigation">
+      <!-- Language Switcher Pill -->
+      <div class="lang-switcher" role="navigation" aria-label="Language switcher">
+        <a class="lang-pill" href="https://cuaderno-spanish.vercel.app" target="_self" title="Switch to Cuaderno (Spanish)">
+          <span>🇪🇸</span> Español
+        </a>
+        <span class="lang-pill active" aria-current="page">
+          <span>🇨🇳</span> 中文
+        </span>
+      </div>
+
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">笔</div>
+        <div>
+          <div class="brand-name">笔记 <span class="brand-sub-pinyin">Bǐjì</span></div>
+          <div class="brand-sub">你的中文笔记本</div>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <div class="nav-group-label">Capture</div>
+        <button class="nav-item active" data-view="input">
+          <span class="nav-icon">✦</span>
+          <span class="nav-label">Input &amp; Organize</span>
+        </button>
+        <button class="nav-item" data-view="scratchpad">
+          <span class="nav-icon">◫</span>
+          <span class="nav-label">Scratchpad 随手记</span>
+        </button>
+        <button class="nav-item" data-view="triage">
+          <span class="nav-icon">◎</span>
+          <span class="nav-label">To Be Learned</span>
+          <span class="nav-badge nav-badge-alert hidden" id="badge-triage">0</span>
+        </button>
+
+        <div class="nav-group-label">Notebook</div>
+        <button class="nav-item" data-view="characters">
+          <span class="nav-icon">字</span>
+          <span class="nav-label">汉字 Characters</span>
+          <span class="nav-badge" id="badge-characters">0</span>
+        </button>
+        <button class="nav-item" data-view="vocab">
+          <span class="nav-icon">▤</span>
+          <span class="nav-label">Vocabulary 词汇</span>
+          <span class="nav-badge" id="badge-vocab">0</span>
+        </button>
+        <button class="nav-item" data-view="chengyu">
+          <span class="nav-icon">❝</span>
+          <span class="nav-label">成语 Chengyu</span>
+          <span class="nav-badge" id="badge-chengyu">0</span>
+        </button>
+        <button class="nav-item" data-view="colloquial">
+          <span class="nav-icon">⚡</span>
+          <span class="nav-label">Colloquial 口语</span>
+          <span class="nav-badge" id="badge-colloquial">0</span>
+        </button>
+
+        <div class="nav-group-label">Sources</div>
+        <button class="nav-item" data-view="media">
+          <span class="nav-icon">▶</span>
+          <span class="nav-label">Notes from Media</span>
+          <span class="nav-badge" id="badge-media">0</span>
+        </button>
+        <button class="nav-item" data-view="daily">
+          <span class="nav-icon">☀</span>
+          <span class="nav-label">Daily &amp; Family 日常</span>
+          <span class="nav-badge" id="badge-daily">0</span>
+        </button>
+
+        <div class="nav-group-label">Practice</div>
+        <button class="nav-item" data-view="reviews">
+          <span class="nav-icon">◷</span>
+          <span class="nav-label">Review Reminders</span>
+          <span class="nav-badge nav-badge-alert" id="badge-reviews">0</span>
+        </button>
+        <button class="nav-item" data-view="practice">
+          <span class="nav-icon">◧</span>
+          <span class="nav-label">Flashcards &amp; Quiz</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div id="auth-widget" class="auth-widget hidden"></div>
+
+        <div class="streak-card">
+          <div class="streak-row">
+            <span class="streak-flame">🔥</span>
+            <div>
+              <div class="streak-value" id="sidebar-streak">0 day streak</div>
+              <div class="streak-sub" id="sidebar-reviewed-today">0 reviewed today</div>
+            </div>
+          </div>
+          <div class="due-summary" id="sidebar-due-summary">All caught up!</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Content Area -->
+    <main class="main-area">
+      <header class="topbar">
+        <div class="topbar-search">
+          <span class="search-icon">⌕</span>
+          <input
+            type="search"
+            id="global-search"
+            placeholder="Search 汉字, pinyin, English, 成语, RedNote / YouTube quotes..."
+            autocomplete="off"
+          />
+          <button class="search-clear hidden" id="global-search-clear" title="Clear search">×</button>
+        </div>
+
+        <div class="topbar-actions">
+          <button class="btn btn-ghost btn-sm" id="btn-export-data" title="Export backup JSON">
+            ↓ Backup
+          </button>
+          <button class="btn btn-primary btn-sm" id="btn-quick-add">
+            + New Note
+          </button>
+        </div>
+      </header>
+
+      <div id="reminder-banner" class="reminder-banner hidden"></div>
+      <div id="search-results-overlay" class="search-results-panel hidden"></div>
+      <div id="view-root" class="view-root"></div>
+    </main>
+  </div>
+
+  <!-- Auth Modal -->
+  <div id="auth-modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+    <div class="modal-card modal-card-sm">
+      <div class="modal-header">
+        <h2 id="auth-modal-title">Sign in to 笔记 · Bǐjì</h2>
+        <button class="icon-btn" id="auth-modal-close" aria-label="Close">×</button>
+      </div>
+      <div id="auth-modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Generic Detail / Edit Modal -->
+  <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="modal-title">Details</h2>
+        <button class="icon-btn" id="modal-close" aria-label="Close">×</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

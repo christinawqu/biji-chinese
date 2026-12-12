@@ -1,0 +1,5 @@
+.DS_Store
+data/
+.env
+.env.local
+node_modules/
