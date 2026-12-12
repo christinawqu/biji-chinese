@@ -1165,7 +1165,13 @@ function renderReviewsView(root) {
 function buildPracticeQueue() {
   const all = getAllReviewableItems();
   let items = [];
-  if (ui.practiceDeck === 'due') items = all.filter((x) => isDueForReview(x.item));
+  if (ui.practiceDeck === 'due') {
+    items = all.filter((x) => isDueForReview(x.item));
+    if (!items.length) {
+      ui.practiceDeck = 'char_c';
+      items = all.filter((x) => x.tag === 'c');
+    }
+  }
   else if (ui.practiceDeck === 'char_c') items = all.filter((x) => x.tag === 'c');
   else if (ui.practiceDeck === 'characters') items = all.filter((x) => x.kind === 'character');
   else if (ui.practiceDeck === 'vocab') items = all.filter((x) => x.kind === 'vocab');
@@ -1599,7 +1605,15 @@ function renderGlobalSearch() {
   }
 
   const qNorm = stripPinyinTones(q);
-  const matches = (str) => stripPinyinTones(str || '').includes(qNorm) || String(str || '').toLowerCase().includes(q.toLowerCase());
+  const qCompact = qNorm.replace(/\s+/g, '');
+  const matches = (str) => {
+    const sNorm = stripPinyinTones(str || '');
+    return (
+      sNorm.includes(qNorm) ||
+      (qCompact.length >= 2 && sNorm.replace(/\s+/g, '').includes(qCompact)) ||
+      String(str || '').toLowerCase().includes(q.toLowerCase())
+    );
+  };
   const s = getState();
   const rows = [];
 
