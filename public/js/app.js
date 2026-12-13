@@ -339,12 +339,79 @@ function findNotebookTargetForTerm(term, s) {
   return null;
 }
 
+function findSourceTarget(item, s) {
+  const rawSource = String(item?.source || '').trim();
+  const rawEx = String(item?.example || item?.notes || '').trim();
+  const cleanSource = rawSource
+    .replace(/\s*\(\d{1,2}\/\d{1,2}[^)]*\)\s*$/, '')
+    .trim();
+  const norm = (str) => String(str || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const cNorm = norm(cleanSource);
+
+  // 1. Exact quote match in Media Notes (preferring one whose sourceTitle also matches)
+  if (rawEx.length >= 6) {
+    const quoteHits = s.mediaNotes.filter((m) => m.quote && (m.quote.includes(rawEx) || rawEx.includes(m.quote)));
+    if (quoteHits.length) {
+      const exactHit = cNorm
+        ? quoteHits.find((m) => norm(m.sourceTitle) === cNorm || norm(m.sourceTitle).includes(cNorm) || cNorm.includes(norm(m.sourceTitle)))
+        : null;
+      const chosen = exactHit || quoteHits[0];
+      return { view: 'media', id: chosen.id, icon: '▶', title: chosen.sourceTitle };
+    }
+  }
+
+  // 2. Match Media Notes by sourceTitle (exact, then partial)
+  if (cNorm.length >= 2) {
+    const exactTitle = s.mediaNotes.find((m) => norm(m.sourceTitle) === cNorm);
+    if (exactTitle) return { view: 'media', id: exactTitle.id, icon: '▶', title: exactTitle.sourceTitle };
+
+    if (cNorm.length >= 3) {
+      const partialTitle = s.mediaNotes.find((m) => {
+        const mn = norm(m.sourceTitle);
+        return mn.length >= 3 && (mn.includes(cNorm) || cNorm.includes(mn));
+      });
+      if (partialTitle) return { view: 'media', id: partialTitle.id, icon: '▶', title: partialTitle.sourceTitle };
+    }
+  }
+
+  // 3. Match Daily & Family Notes by quote or speaker
+  if (rawEx.length >= 6) {
+    const dailyQuote = s.dailyNotes.find((d) => d.quote && (d.quote.includes(rawEx) || rawEx.includes(d.quote)));
+    if (dailyQuote) return { view: 'daily', id: dailyQuote.id, icon: '☀', title: dailyQuote.speaker };
+  }
+  if (cNorm) {
+    const dailySpeaker = s.dailyNotes.find((d) => norm(d.speaker) === cNorm || (cNorm.includes(norm(d.speaker)) && norm(d.speaker).length >= 3));
+    if (dailySpeaker) return { view: 'daily', id: dailySpeaker.id, icon: '☀', title: dailySpeaker.speaker };
+  }
+
+  return null;
+}
+
+function renderSourceLinkHtml(item, backView, backId, backLabel, s, prefix = '') {
+  if (!item?.source) return '';
+  const target = findSourceTarget(item, s);
+  if (target) {
+    return `
+      <button type="button" class="source-link-btn"
+        data-jump-view="${target.view}" data-jump-id="${escapeHtml(target.id)}"
+        data-back-view="${backView}" data-back-id="${escapeHtml(backId)}" data-back-label="${escapeHtml(backLabel)}"
+        title="Open in ${target.view === 'daily' ? 'Daily & Family' : 'Notes from Media'}: ${escapeHtml(target.title)}">
+        <span>${target.icon}</span>
+        <span>${prefix ? escapeHtml(prefix) : ''}${escapeHtml(item.source)}</span>
+        <span style="opacity:0.7;">↗</span>
+      </button>
+    `;
+  }
+  return `<span class="meta-text">${prefix ? escapeHtml(prefix) : ''}${escapeHtml(item.source)}</span>`;
+}
+
 function jumpToCard(targetView, targetId, backInfo = null) {
   if (targetView === 'characters') ui.charFilter = 'all';
   else if (targetView === 'vocab') ui.vocabFilter = 'all';
   else if (targetView === 'chengyu') ui.chengyuFilter = 'all';
   else if (targetView === 'colloquial') ui.colloqFilter = 'all';
   else if (targetView === 'media') ui.mediaFilter = 'all';
+  else if (targetView === 'daily') ui.dailySpeakerFilter = 'all';
 
   ui.view = targetView;
   ui.highlightedCardKey = targetId ? `${targetView}:${targetId}` : null;
@@ -856,7 +923,7 @@ function renderCharactersView(root) {
                         </div>`
                       : ''
                   }
-                  ${c.source ? `<div class="meta-text">Source: ${escapeHtml(c.source)}</div>` : ''}
+                  ${c.source ? `<div>${renderSourceLinkHtml(c, 'characters', c.id, `字 ${c.character}`, s, 'Source: ')}</div>` : ''}
                   <div class="flex-between" style="margin-top:auto;padding-top:6px;border-top:1px solid var(--border-light);">
                     <button type="button" class="audio-btn" data-speak="${escapeHtml(c.word || c.character)}">🔊 读音</button>
                     <div class="flex-row">
@@ -969,7 +1036,7 @@ function renderVocabView(root) {
                   <div class="flex-row">
                     <button type="button" class="audio-btn" data-speak="${escapeHtml(v.word)}">🔊 Word</button>
                     ${v.example ? `<button type="button" class="audio-btn" data-speak="${escapeHtml(v.example)}">🔊 Sentence</button>` : ''}
-                    ${v.source ? `<span class="meta-text">${escapeHtml(v.source)}</span>` : ''}
+                    ${v.source ? renderSourceLinkHtml(v, 'vocab', v.id, `▤ ${v.word}`, s) : ''}
                   </div>
                   <div class="flex-row">
                     <button type="button" class="btn btn-ghost btn-xs" data-edit-vocab="${v.id}">Edit</button>
@@ -1067,7 +1134,7 @@ function renderChengyuView(root) {
           <div class="flex-between" style="margin-top:8px;">
             <div class="flex-row">
               <button type="button" class="audio-btn" data-speak="${escapeHtml(c.chengyu)}">🔊 成语</button>
-              ${c.source ? `<span class="meta-text">${escapeHtml(c.source)}</span>` : ''}
+              ${c.source ? renderSourceLinkHtml(c, 'chengyu', c.id, `❝ ${c.chengyu}`, s) : ''}
             </div>
             <div class="flex-row">
               <button type="button" class="btn btn-ghost btn-xs" data-edit-cy="${c.id}">Edit</button>
@@ -1117,14 +1184,19 @@ function renderColloquialView(root) {
       <button type="button" class="btn btn-primary btn-sm" id="btn-add-colloq">+ Add 口语</button>
     </div>
 
+    ${renderJumpBackBar()}
+
     <div class="filter-bar">
       <button class="filter-chip ${ui.colloqFilter === 'all' ? 'active' : ''}" data-colf="all">All (${s.colloquial.length})</button>
       ${COLLOQ_CATEGORIES.map((cat) => `<button class="filter-chip ${ui.colloqFilter === cat ? 'active' : ''}" data-colf="${escapeHtml(cat)}">${escapeHtml(cat)} (${s.colloquial.filter((x) => x.category === cat).length})</button>`).join('')}
     </div>
 
     <div class="grid-2">
-      ${list.map((c) => `
-        <div class="card card-hover">
+      ${list.map((c) => {
+        const cardKey = `colloquial:${c.id}`;
+        const isHighlighted = ui.highlightedCardKey === cardKey;
+        return `
+        <div class="card card-hover ${isHighlighted ? 'card-jump-highlight' : ''}" data-card-key="${escapeHtml(cardKey)}" data-card-label="⚡ ${escapeHtml(c.phrase)}">
           <div class="flex-between">
             <div class="flex-row">
               <span style="font-family:var(--font-hanzi);font-size:21px;font-weight:700;">${escapeHtml(c.phrase)}</span>
@@ -1142,7 +1214,7 @@ function renderColloquialView(root) {
           <div class="flex-between" style="margin-top:8px;">
             <div class="flex-row">
               <button type="button" class="audio-btn" data-speak="${escapeHtml(c.phrase)}">🔊 Speak</button>
-              ${c.source ? `<span class="meta-text">${escapeHtml(c.source)}</span>` : ''}
+              ${c.source ? renderSourceLinkHtml(c, 'colloquial', c.id, `⚡ ${c.phrase}`, s) : ''}
             </div>
             <div class="flex-row">
               <button type="button" class="btn btn-ghost btn-xs" data-edit-col="${c.id}">Edit</button>
@@ -1150,11 +1222,13 @@ function renderColloquialView(root) {
             </div>
           </div>
         </div>
-      `).join('')}
+        `;
+      }).join('')}
     </div>
   `;
 
   wireAudioButtons(root);
+  wireJumpButtons(root);
   root.querySelector('#btn-add-colloq').addEventListener('click', () => openQuickAddModal('colloquial'));
   root.querySelectorAll('[data-colf]').forEach((b) => b.addEventListener('click', () => { ui.colloqFilter = b.dataset.colf; render(); }));
   root.querySelectorAll('[data-toggle-col]').forEach((b) => b.addEventListener('click', () => {
@@ -1325,6 +1399,8 @@ function renderDailyView(root) {
       <button type="button" class="btn btn-primary btn-sm" id="btn-add-daily">+ Add Daily Quote</button>
     </div>
 
+    ${renderJumpBackBar()}
+
     <div class="filter-bar">
       <button class="filter-chip ${ui.dailySpeakerFilter === 'all' ? 'active' : ''}" data-df="all">All (${s.dailyNotes.length})</button>
       ${speakers.map((sp) => `<button class="filter-chip ${ui.dailySpeakerFilter === sp ? 'active' : ''}" data-df="${escapeHtml(sp)}">${escapeHtml(sp)} (${s.dailyNotes.filter((d) => d.speaker === sp).length})</button>`).join('')}
@@ -1335,8 +1411,11 @@ function renderDailyView(root) {
         ? `<div class="empty-state">No daily notes yet.</div>`
         : `
           <div style="display:flex;flex-direction:column;gap:12px;">
-            ${list.map((d) => `
-              <div class="card card-hover">
+            ${list.map((d) => {
+              const cardKey = `daily:${d.id}`;
+              const isHighlighted = ui.highlightedCardKey === cardKey;
+              return `
+              <div class="card card-hover ${isHighlighted ? 'card-jump-highlight' : ''}" data-card-key="${escapeHtml(cardKey)}" data-card-label="☀ ${escapeHtml(d.speaker)}">
                 <div class="flex-between">
                   <div class="flex-row">
                     <span class="badge badge-c">${escapeHtml(d.speaker)}</span>
@@ -1350,13 +1429,15 @@ function renderDailyView(root) {
                 <div class="quote-box">${highlightChineseQuote(d.quote, s)}</div>
                 ${d.notes ? `<div class="meta-text">${escapeHtml(d.notes)}</div>` : ''}
               </div>
-            `).join('')}
+              `;
+            }).join('')}
           </div>
         `
     }
   `;
 
   wireAudioButtons(root);
+  wireJumpButtons(root);
   root.querySelector('#btn-add-daily').addEventListener('click', () => openQuickAddModal('daily'));
   root.querySelectorAll('[data-df]').forEach((b) => b.addEventListener('click', () => { ui.dailySpeakerFilter = b.dataset.df; render(); }));
   root.querySelectorAll('[data-del-daily]').forEach((b) => b.addEventListener('click', () => {

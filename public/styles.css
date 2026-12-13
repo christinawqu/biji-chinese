@@ -995,6 +995,30 @@ button, input, select, textarea {
   opacity: 0.85;
 }
 
+/* Clickable source link on Vocab / Chengyu / Colloquial / Character cards */
+.source-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--accent-indigo);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+
+.source-link-btn:hover {
+  background: var(--accent-indigo-soft);
+  border-color: #c8d6f0;
+  color: #253d6b;
+  text-decoration: underline;
+}
+
 /* Jump-back banner when hopping between linked cards */
 .jump-back-bar {
   display: flex;
