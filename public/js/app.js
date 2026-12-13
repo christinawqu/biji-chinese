@@ -8,6 +8,7 @@ import {
   stripPinyinTones,
   speakChinese,
   highlightChineseQuote,
+  countHanzi,
   TONE_KEYS,
 } from './pinyin.js';
 import { isDueForReview, formatRelativeDate } from './srs.js';
@@ -42,6 +43,7 @@ import {
   updateColloquial,
   deleteColloquial,
   upsertMediaNote,
+  updateMediaNote,
   updateMediaSourceGroup,
   deleteMediaNote,
   upsertDailyNote,
@@ -68,6 +70,8 @@ const ui = {
   inputMediaType: 'auto',
   inputPreview: null,
   lastSavedSummary: null, // { added, merged, destinations: [{ view, label, items }] }
+  highlightedCardKey: null, // e.g. 'vocab:zhv_...'
+  jumpBack: null, // { view, id, label }
   practiceMode: 'flashcard', // 'flashcard' | 'quiz'
   practiceDeck: 'due', // 'due' | 'char_c' | 'characters' | 'vocab' | 'chengyu' | 'colloquial'
   practiceIdx: 0,
@@ -273,8 +277,133 @@ function updateSidebarAndBanner() {
 
 function switchView(view) {
   ui.view = view;
+  ui.highlightedCardKey = null;
+  ui.jumpBack = null;
   render();
   window.scrollTo({ top: 0, behavior: 'instant' });
+}
+
+// ============================================================================
+// Bidirectional Cross-Links (汉字 Characters ↔ 词汇 Vocabulary & 成语 Chengyu)
+// ============================================================================
+function getRelatedForCharacter(charItem, s) {
+  const ch = String(charItem?.character || '').trim();
+  const linkedWord = String(charItem?.word || '').trim();
+  const isSingleChar = ch && countHanzi(ch) === 1;
+
+  const vocab = s.vocab.filter((v) => {
+    if (!v.word) return false;
+    if (isSingleChar && v.word.includes(ch)) return true;
+    if (linkedWord && v.word === linkedWord) return true;
+    return false;
+  });
+
+  const chengyu = s.chengyu.filter((cy) => {
+    if (!cy.chengyu) return false;
+    if (isSingleChar && cy.chengyu.includes(ch)) return true;
+    if (linkedWord && cy.chengyu === linkedWord) return true;
+    return false;
+  });
+
+  return { vocab, chengyu };
+}
+
+function getRelatedCharsForText(text, s) {
+  const t = String(text || '').trim();
+  if (!t) return [];
+  const seen = new Set();
+  const matches = [];
+  for (const c of s.characters) {
+    if (seen.has(c.id)) continue;
+    const ch = String(c.character || '').trim();
+    const isSingleChar = ch && countHanzi(ch) === 1;
+    if ((isSingleChar && t.includes(ch)) || (c.word && c.word === t)) {
+      seen.add(c.id);
+      matches.push(c);
+    }
+  }
+  return matches;
+}
+
+function findNotebookTargetForTerm(term, s) {
+  const t = String(term || '').trim();
+  if (!t) return null;
+  const v = s.vocab.find((x) => x.word === t);
+  if (v) return { view: 'vocab', id: v.id, icon: '▤', cls: 'cross-link-vocab', label: v.word };
+  const cy = s.chengyu.find((x) => x.chengyu === t);
+  if (cy) return { view: 'chengyu', id: cy.id, icon: '❝', cls: 'cross-link-chengyu', label: cy.chengyu };
+  const ch = s.characters.find((x) => x.character === t || x.word === t);
+  if (ch) return { view: 'characters', id: ch.id, icon: '字', cls: 'cross-link-char', label: ch.character };
+  const col = s.colloquial.find((x) => x.phrase === t);
+  if (col) return { view: 'colloquial', id: col.id, icon: '⚡', cls: 'cross-link-vocab', label: col.phrase };
+  return null;
+}
+
+function jumpToCard(targetView, targetId, backInfo = null) {
+  if (targetView === 'characters') ui.charFilter = 'all';
+  else if (targetView === 'vocab') ui.vocabFilter = 'all';
+  else if (targetView === 'chengyu') ui.chengyuFilter = 'all';
+  else if (targetView === 'colloquial') ui.colloqFilter = 'all';
+  else if (targetView === 'media') ui.mediaFilter = 'all';
+
+  ui.view = targetView;
+  ui.highlightedCardKey = targetId ? `${targetView}:${targetId}` : null;
+  ui.jumpBack = backInfo;
+  render();
+
+  if (targetId) {
+    requestAnimationFrame(() => {
+      const card = document.querySelector(`[data-card-key="${CSS.escape(`${targetView}:${targetId}`)}"]`);
+      if (card) {
+        card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    });
+  } else {
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
+}
+
+function renderJumpBackBar() {
+  if (!ui.jumpBack) return '';
+  return `
+    <div class="jump-back-bar">
+      <div class="flex-row">
+        <button type="button" class="btn btn-secondary btn-xs" id="btn-jump-back">← Back to ${escapeHtml(ui.jumpBack.label)}</button>
+        <span class="meta-text">Jumped from linked notebook entry</span>
+      </div>
+      <button type="button" class="btn btn-ghost btn-xs" id="btn-dismiss-jump-back" aria-label="Dismiss">✕</button>
+    </div>
+  `;
+}
+
+function wireJumpButtons(root) {
+  root.querySelectorAll('[data-jump-view][data-jump-id]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const backInfo = btn.dataset.backView
+        ? { view: btn.dataset.backView, id: btn.dataset.backId || '', label: btn.dataset.backLabel || 'Previous' }
+        : null;
+      jumpToCard(btn.dataset.jumpView, btn.dataset.jumpId, backInfo);
+    });
+  });
+
+  root.querySelector('#btn-jump-back')?.addEventListener('click', () => {
+    if (!ui.jumpBack) return;
+    const prev = ui.jumpBack;
+    // Allow ping-ponging back and forth cleanly!
+    const currentKey = ui.highlightedCardKey || '';
+    const [curV, curId] = currentKey.split(':');
+    const curCardEl = curId ? document.querySelector(`[data-card-key="${CSS.escape(currentKey)}"]`) : null;
+    const curLabel = curCardEl?.dataset.cardLabel || '';
+    const nextBack = curV && curId && curLabel ? { view: curV, id: curId, label: curLabel } : null;
+    jumpToCard(prev.view, prev.id, nextBack);
+  });
+
+  root.querySelector('#btn-dismiss-jump-back')?.addEventListener('click', () => {
+    ui.jumpBack = null;
+    ui.highlightedCardKey = null;
+    render();
+  });
 }
 
 // ============================================================================
@@ -667,6 +796,8 @@ function renderCharactersView(root) {
       </div>
     </div>
 
+    ${renderJumpBackBar()}
+
     <div class="filter-bar">
       <button class="filter-chip ${ui.charFilter === 'all' ? 'active' : ''}" data-cf="all">All (${s.characters.length})</button>
       <button class="filter-chip ${ui.charFilter === 'c' ? 'active' : ''}" data-cf="c">[c] Know Spoken · Learn 字 (${s.characters.filter((x) => x.tag === 'c').length})</button>
@@ -682,8 +813,11 @@ function renderCharactersView(root) {
           <div class="char-grid">
             ${list.map((c) => {
               const linkedQuotes = s.mediaNotes.filter((m) => m.quote.includes(c.character)).length;
+              const rel = getRelatedForCharacter(c, s);
+              const cardKey = `characters:${c.id}`;
+              const isHighlighted = ui.highlightedCardKey === cardKey;
               return `
-                <div class="card card-hover char-card">
+                <div class="card card-hover char-card ${isHighlighted ? 'card-jump-highlight' : ''}" data-card-key="${escapeHtml(cardKey)}" data-card-label="字 ${escapeHtml(c.character)}">
                   <div class="char-hero-row">
                     <div class="char-glyph">${escapeHtml(c.character)}</div>
                     <div class="char-meta">
@@ -699,6 +833,29 @@ function renderCharactersView(root) {
                     </button>
                     ${linkedQuotes ? `<span class="meta-text">· ${linkedQuotes} quote${linkedQuotes > 1 ? 's' : ''}</span>` : ''}
                   </div>
+                  ${
+                    rel.vocab.length || rel.chengyu.length
+                      ? `<div class="cross-links-row">
+                          <span class="cross-links-label">In Vocab / 成语:</span>
+                          ${rel.vocab.map((v) => `
+                            <button type="button" class="cross-link-pill cross-link-vocab"
+                              data-jump-view="vocab" data-jump-id="${escapeHtml(v.id)}"
+                              data-back-view="characters" data-back-id="${escapeHtml(c.id)}" data-back-label="字 ${escapeHtml(c.character)}"
+                              title="Jump to Vocabulary: ${escapeHtml(v.word)}">
+                              ▤ ${escapeHtml(v.word)}
+                            </button>
+                          `).join('')}
+                          ${rel.chengyu.map((cy) => `
+                            <button type="button" class="cross-link-pill cross-link-chengyu"
+                              data-jump-view="chengyu" data-jump-id="${escapeHtml(cy.id)}"
+                              data-back-view="characters" data-back-id="${escapeHtml(c.id)}" data-back-label="字 ${escapeHtml(c.character)}"
+                              title="Jump to 成语: ${escapeHtml(cy.chengyu)}">
+                              ❝ ${escapeHtml(cy.chengyu)}
+                            </button>
+                          `).join('')}
+                        </div>`
+                      : ''
+                  }
                   ${c.source ? `<div class="meta-text">Source: ${escapeHtml(c.source)}</div>` : ''}
                   <div class="flex-between" style="margin-top:auto;padding-top:6px;border-top:1px solid var(--border-light);">
                     <button type="button" class="audio-btn" data-speak="${escapeHtml(c.word || c.character)}">🔊 读音</button>
@@ -716,6 +873,7 @@ function renderCharactersView(root) {
   `;
 
   wireAudioButtons(root);
+  wireJumpButtons(root);
   root.querySelector('#btn-add-char').addEventListener('click', () => openQuickAddModal('character'));
   root.querySelectorAll('[data-cf]').forEach((b) => b.addEventListener('click', () => { ui.charFilter = b.dataset.cf; render(); }));
   root.querySelectorAll('[data-toggle-char]').forEach((b) => b.addEventListener('click', () => {
@@ -756,6 +914,8 @@ function renderVocabView(root) {
       <button type="button" class="btn btn-primary btn-sm" id="btn-add-vocab">+ Add Word</button>
     </div>
 
+    ${renderJumpBackBar()}
+
     <div class="filter-bar">
       <button class="filter-chip ${ui.vocabFilter === 'all' ? 'active' : ''}" data-vf="all">All (${s.vocab.length})</button>
       <button class="filter-chip ${ui.vocabFilter === 'c' ? 'active' : ''}" data-vf="c">[c] 认字 (${s.vocab.filter((x) => x.tag === 'c').length})</button>
@@ -770,8 +930,12 @@ function renderVocabView(root) {
         ? `<div class="empty-state">No vocabulary words in this filter yet.</div>`
         : `
           <div class="grid-2">
-            ${list.map((v) => `
-              <div class="card card-hover">
+            ${list.map((v) => {
+              const relChars = getRelatedCharsForText(v.word, s);
+              const cardKey = `vocab:${v.id}`;
+              const isHighlighted = ui.highlightedCardKey === cardKey;
+              return `
+              <div class="card card-hover ${isHighlighted ? 'card-jump-highlight' : ''}" data-card-key="${escapeHtml(cardKey)}" data-card-label="▤ ${escapeHtml(v.word)}">
                 <div class="flex-between">
                   <div class="flex-row">
                     <span style="font-family:var(--font-hanzi);font-size:22px;font-weight:700;">${escapeHtml(v.word)}</span>
@@ -786,6 +950,21 @@ function renderVocabView(root) {
                 </div>
                 ${v.meaning ? `<div style="margin-top:6px;font-size:14.5px;font-weight:500;">${escapeHtml(v.meaning)}</div>` : ''}
                 ${v.example ? `<div class="quote-box">${escapeHtml(v.example)}</div>` : ''}
+                ${
+                  relChars.length
+                    ? `<div class="cross-links-row">
+                        <span class="cross-links-label">汉字 Characters:</span>
+                        ${relChars.map((ch) => `
+                          <button type="button" class="cross-link-pill cross-link-char"
+                            data-jump-view="characters" data-jump-id="${escapeHtml(ch.id)}"
+                            data-back-view="vocab" data-back-id="${escapeHtml(v.id)}" data-back-label="▤ ${escapeHtml(v.word)}"
+                            title="Jump to 汉字 Character: ${escapeHtml(ch.character)}">
+                            字 ${escapeHtml(ch.character)}${ch.pinyin ? ` <span class="cross-link-sub">${escapeHtml(ch.pinyin)}</span>` : ''}
+                          </button>
+                        `).join('')}
+                      </div>`
+                    : ''
+                }
                 <div class="flex-between" style="margin-top:8px;">
                   <div class="flex-row">
                     <button type="button" class="audio-btn" data-speak="${escapeHtml(v.word)}">🔊 Word</button>
@@ -798,13 +977,15 @@ function renderVocabView(root) {
                   </div>
                 </div>
               </div>
-            `).join('')}
+              `;
+            }).join('')}
           </div>
         `
     }
   `;
 
   wireAudioButtons(root);
+  wireJumpButtons(root);
   root.querySelector('#btn-add-vocab').addEventListener('click', () => openQuickAddModal('vocab'));
   root.querySelectorAll('[data-vf]').forEach((b) => b.addEventListener('click', () => { ui.vocabFilter = b.dataset.vf; render(); }));
   root.querySelectorAll('[data-toggle-vocab]').forEach((b) => b.addEventListener('click', () => {
@@ -840,6 +1021,8 @@ function renderChengyuView(root) {
       <button type="button" class="btn btn-primary btn-sm" id="btn-add-chengyu">+ Add 成语</button>
     </div>
 
+    ${renderJumpBackBar()}
+
     <div class="filter-bar">
       <button class="filter-chip ${ui.chengyuFilter === 'all' ? 'active' : ''}" data-cyf="all">All (${s.chengyu.length})</button>
       <button class="filter-chip ${ui.chengyuFilter === 'new' ? 'active' : ''}" data-cyf="new">○ New (${s.chengyu.filter((x) => x.status === 'new').length})</button>
@@ -848,8 +1031,12 @@ function renderChengyuView(root) {
     </div>
 
     <div class="grid-2">
-      ${list.map((c) => `
-        <div class="card card-hover">
+      ${list.map((c) => {
+        const relChars = getRelatedCharsForText(c.chengyu, s);
+        const cardKey = `chengyu:${c.id}`;
+        const isHighlighted = ui.highlightedCardKey === cardKey;
+        return `
+        <div class="card card-hover ${isHighlighted ? 'card-jump-highlight' : ''}" data-card-key="${escapeHtml(cardKey)}" data-card-label="❝ ${escapeHtml(c.chengyu)}">
           <div class="flex-between">
             <div>
               <div style="font-family:var(--font-hanzi);font-size:24px;font-weight:700;letter-spacing:0.06em;color:var(--accent-jade);">${escapeHtml(c.chengyu)}</div>
@@ -862,6 +1049,21 @@ function renderChengyuView(root) {
           ${c.meaning ? `<div style="margin-top:8px;font-size:14.5px;font-weight:500;">${escapeHtml(c.meaning)}</div>` : ''}
           ${c.literalNote ? `<div class="meta-text" style="margin-top:4px;">✦ ${escapeHtml(c.literalNote)}</div>` : ''}
           ${c.example ? `<div class="quote-box" style="border-left-color:var(--accent-jade);">${escapeHtml(c.example)}</div>` : ''}
+          ${
+            relChars.length
+              ? `<div class="cross-links-row">
+                  <span class="cross-links-label">汉字 Characters:</span>
+                  ${relChars.map((ch) => `
+                    <button type="button" class="cross-link-pill cross-link-char"
+                      data-jump-view="characters" data-jump-id="${escapeHtml(ch.id)}"
+                      data-back-view="chengyu" data-back-id="${escapeHtml(c.id)}" data-back-label="❝ ${escapeHtml(c.chengyu)}"
+                      title="Jump to 汉字 Character: ${escapeHtml(ch.character)}">
+                      字 ${escapeHtml(ch.character)}${ch.pinyin ? ` <span class="cross-link-sub">${escapeHtml(ch.pinyin)}</span>` : ''}
+                    </button>
+                  `).join('')}
+                </div>`
+              : ''
+          }
           <div class="flex-between" style="margin-top:8px;">
             <div class="flex-row">
               <button type="button" class="audio-btn" data-speak="${escapeHtml(c.chengyu)}">🔊 成语</button>
@@ -873,11 +1075,13 @@ function renderChengyuView(root) {
             </div>
           </div>
         </div>
-      `).join('')}
+        `;
+      }).join('')}
     </div>
   `;
 
   wireAudioButtons(root);
+  wireJumpButtons(root);
   root.querySelector('#btn-add-chengyu').addEventListener('click', () => openQuickAddModal('chengyu'));
   root.querySelectorAll('[data-cyf]').forEach((b) => b.addEventListener('click', () => { ui.chengyuFilter = b.dataset.cyf; render(); }));
   root.querySelectorAll('[data-toggle-cy]').forEach((b) => b.addEventListener('click', () => {
@@ -999,6 +1203,8 @@ function renderMediaView(root) {
       </div>
     </div>
 
+    ${renderJumpBackBar()}
+
     <div class="filter-bar">
       <button class="filter-chip ${ui.mediaFilter === 'all' ? 'active' : ''}" data-mf="all">All (${s.mediaNotes.length})</button>
       ${MEDIA_TYPES.map((t) => {
@@ -1024,18 +1230,33 @@ function renderMediaView(root) {
                   <button type="button" class="btn btn-ghost btn-xs" data-edit-group="${escapeHtml(g.sourceTitle)}" data-group-type="${g.mediaType}">✎ Edit Source</button>
                 </div>
                 <div class="source-group-body">
-                  ${g.items.map((m) => `
-                    <div>
+                  ${g.items.map((m) => {
+                    const cardKey = `media:${m.id}`;
+                    const isHighlighted = ui.highlightedCardKey === cardKey;
+                    const focusPills = (m.focusWords || []).map((fw) => {
+                      const target = findNotebookTargetForTerm(fw, s);
+                      if (target) {
+                        return `<button type="button" class="cross-link-pill ${target.cls}" data-jump-view="${target.view}" data-jump-id="${escapeHtml(target.id)}" data-back-view="media" data-back-id="${escapeHtml(m.id)}" data-back-label="▶ ${escapeHtml(g.sourceTitle.slice(0, 22))}">${target.icon} ${escapeHtml(fw)}</button>`;
+                      }
+                      return `<span class="badge badge-muted">${escapeHtml(fw)}</span>`;
+                    }).join('');
+                    return `
+                    <div class="${isHighlighted ? 'card-jump-highlight' : ''}" style="${isHighlighted ? 'padding:8px;border-radius:10px;border:1px solid var(--accent-vermilion);' : ''}" data-card-key="${escapeHtml(cardKey)}" data-card-label="▶ ${escapeHtml(g.sourceTitle.slice(0, 22))}">
                       <div class="quote-box">${highlightChineseQuote(m.quote, s)}</div>
                       <div class="flex-between">
                         <div class="flex-row">
                           <button type="button" class="audio-btn" data-speak="${escapeHtml(m.quote)}">🔊 Listen</button>
-                          ${m.notes ? `<span class="meta-text">${escapeHtml(m.notes)}</span>` : ''}
+                          ${focusPills}
+                          ${m.notes && !/^Focus:\s*/.test(m.notes) ? `<span class="meta-text">${escapeHtml(m.notes)}</span>` : (!focusPills && m.notes ? `<span class="meta-text">${escapeHtml(m.notes)}</span>` : '')}
                         </div>
-                        <button type="button" class="btn btn-danger-ghost btn-xs" data-del-media="${m.id}">Delete</button>
+                        <div class="flex-row">
+                          <button type="button" class="btn btn-ghost btn-xs" data-edit-media="${m.id}">Edit</button>
+                          <button type="button" class="btn btn-danger-ghost btn-xs" data-del-media="${m.id}">Delete</button>
+                        </div>
                       </div>
                     </div>
-                  `).join('')}
+                    `;
+                  }).join('')}
                 </div>
               </div>
             `;
@@ -1044,9 +1265,14 @@ function renderMediaView(root) {
   `;
 
   wireAudioButtons(root);
+  wireJumpButtons(root);
   root.querySelector('#btn-add-media').addEventListener('click', () => openQuickAddModal('media'));
   root.querySelector('#btn-media-bulk').addEventListener('click', () => switchView('input'));
   root.querySelectorAll('[data-mf]').forEach((b) => b.addEventListener('click', () => { ui.mediaFilter = b.dataset.mf; render(); }));
+  root.querySelectorAll('[data-edit-media]').forEach((b) => b.addEventListener('click', () => {
+    const m = s.mediaNotes.find((x) => x.id === b.dataset.editMedia);
+    if (m) openQuickAddModal('media', m);
+  }));
   root.querySelectorAll('[data-del-media]').forEach((b) => b.addEventListener('click', () => {
     deleteMediaNote(b.dataset.delMedia);
     toast('Quote deleted.');
@@ -1576,33 +1802,226 @@ function openQuickAddModal(kind, existing = null) {
   }
 
   if (kind === 'media') {
-    openModal('Add Media Quote', `
+    const resolveFocusKind = (text, chosenKind) => {
+      if (chosenKind && chosenKind !== 'auto') return chosenKind;
+      const hc = countHanzi(text);
+      if (hc === 1) return 'character';
+      if (hc === 4) return 'chengyu';
+      return 'vocab';
+    };
+    const kindMeta = {
+      character: { label: '字 汉字', full: '字 汉字 Characters', cls: 'cross-link-char' },
+      vocab: { label: '▤ 词汇', full: '▤ Vocabulary 词汇', cls: 'cross-link-vocab' },
+      chengyu: { label: '❝ 成语', full: '❝ 成语 Chengyu', cls: 'cross-link-chengyu' },
+    };
+    const initialItems = (existing?.focusWords || []).map((w) => ({
+      text: w,
+      kind: resolveFocusKind(w, 'auto'),
+      meaning: '',
+    }));
+
+    openModal(isEdit ? 'Edit Media Quote' : 'Add Media Quote', `
       <form id="q-form">
         <div class="grid-2">
           <div class="form-group"><label class="form-label">Source Type</label>
             <select class="select" id="f-mtype">
-              ${MEDIA_TYPES.map((t) => `<option value="${t.id}">${t.icon} ${t.label}</option>`).join('')}
+              ${MEDIA_TYPES.map((t) => `<option value="${t.id}" ${(existing?.mediaType || 'youtube') === t.id ? 'selected' : ''}>${t.icon} ${t.label}</option>`).join('')}
             </select>
           </div>
-          <div class="form-group"><label class="form-label">Date</label><input class="input" id="f-date" placeholder="e.g. 12/12" /></div>
+          <div class="form-group"><label class="form-label">Date</label><input class="input" id="f-date" value="${escapeHtml(existing?.dateLabel || '')}" placeholder="e.g. 12/13" /></div>
         </div>
-        <div class="form-group"><label class="form-label">Creator / Video / Post Title *</label><input class="input" id="f-src" required placeholder="e.g. 陈一枝 - ..." /></div>
-        <div class="form-group"><label class="form-label">Chinese Quote *</label><textarea class="textarea" id="f-quote" required></textarea></div>
-        <div class="form-group"><label class="form-label">Notes / Focus Words</label><input class="input" id="f-notes" /></div>
-        <button type="submit" class="btn btn-primary">Save Quote</button>
+        <div class="form-group"><label class="form-label">Creator / Video / Post Title *</label><input class="input" id="f-src" value="${escapeHtml(existing?.sourceTitle || '')}" required placeholder="e.g. 陈一枝 - ..., 今日说法《...》" /></div>
+        <div class="form-group"><label class="form-label">Chinese Quote *</label><textarea class="textarea" id="f-quote" required style="min-height:84px;">${escapeHtml(existing?.quote || '')}</textarea></div>
+
+        <div class="focus-composer">
+          <label class="form-label" style="margin-bottom:6px;">Focus Characters / Words / 成语</label>
+          <div class="focus-composer-row">
+            <input class="input" id="f-focus-text" placeholder="e.g. 蒸馏, 馏, 画蛇添足" />
+            <select class="select" id="f-focus-kind">
+              <option value="auto">Auto-detect</option>
+              <option value="character">字 汉字 Character</option>
+              <option value="vocab">▤ Vocabulary 词汇</option>
+              <option value="chengyu">❝ 成语 Chengyu</option>
+            </select>
+            <input class="input" id="f-focus-meaning" placeholder="Meaning (optional)" />
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-add-focus-item">+ Add</button>
+          </div>
+          <div id="focus-live-hint" class="meta-text" style="margin-top:6px;">
+            1 character → <strong>字 汉字 Characters</strong> · 2–3+ char word → <strong>▤ Vocabulary 词汇</strong> · 4-char idiom → <strong>❝ 成语</strong> (click any badge to switch).
+          </div>
+          <div class="focus-chip-list" id="focus-chip-list"></div>
+          <label style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:12.5px;cursor:pointer;">
+            <input type="checkbox" id="f-focus-autosave" checked />
+            <span>Also save focus items directly into <strong>汉字 Characters / Vocabulary 词汇 / 成语 Chengyu</strong></span>
+          </label>
+        </div>
+
+        <div class="form-group"><label class="form-label">Extra Notes (optional)</label><input class="input" id="f-notes" value="${escapeHtml(existing?.notes && !/^Focus:\s*/.test(existing.notes) ? existing.notes : '')}" placeholder="Context, timestamp, etc." /></div>
+        <button type="submit" class="btn btn-primary">${isEdit ? 'Save Changes' : 'Save Quote & Focus Items'}</button>
       </form>
     `, (body) => {
-      body.querySelector('#q-form').addEventListener('submit', (e) => {
-        e.preventDefault();
-        upsertMediaNote({
-          mediaType: body.querySelector('#f-mtype').value,
-          dateLabel: body.querySelector('#f-date').value.trim(),
-          sourceTitle: body.querySelector('#f-src').value.trim(),
-          quote: body.querySelector('#f-quote').value.trim(),
-          notes: body.querySelector('#f-notes').value.trim(),
+      const focusItems = [...initialItems];
+      const textInput = body.querySelector('#f-focus-text');
+      const kindSelect = body.querySelector('#f-focus-kind');
+      const meaningInput = body.querySelector('#f-focus-meaning');
+      const chipList = body.querySelector('#focus-chip-list');
+      const liveHint = body.querySelector('#focus-live-hint');
+
+      const parseDraftInput = () => {
+        const raw = textInput.value.trim();
+        if (!raw) return [];
+        const chosen = kindSelect.value;
+        const meaning = meaningInput.value.trim();
+        return raw
+          .split(/[,，、;；]+/)
+          .map((t) => t.trim())
+          .filter(Boolean)
+          .map((t) => ({ text: t, kind: resolveFocusKind(t, chosen), meaning }));
+      };
+
+      const renderChips = () => {
+        if (!focusItems.length) {
+          chipList.innerHTML = '';
+          return;
+        }
+        chipList.innerHTML = focusItems.map((it, idx) => {
+          const meta = kindMeta[it.kind] || kindMeta.vocab;
+          return `
+            <span class="focus-chip">
+              <strong style="font-family:var(--font-hanzi);">${escapeHtml(it.text)}</strong>
+              ${it.meaning ? `<span class="meta-text">(${escapeHtml(it.meaning)})</span>` : ''}
+              <button type="button" class="focus-chip-type ${meta.cls}" data-cycle-focus="${idx}" title="Click to change destination notebook">${meta.label}</button>
+              <button type="button" class="focus-chip-remove" data-remove-focus="${idx}" aria-label="Remove">×</button>
+            </span>
+          `;
+        }).join('');
+
+        chipList.querySelectorAll('[data-cycle-focus]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const idx = Number(btn.dataset.cycleFocus);
+            const order = ['character', 'vocab', 'chengyu'];
+            const next = order[(order.indexOf(focusItems[idx].kind) + 1) % order.length];
+            focusItems[idx].kind = next;
+            renderChips();
+          });
         });
+        chipList.querySelectorAll('[data-remove-focus]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            focusItems.splice(Number(btn.dataset.removeFocus), 1);
+            renderChips();
+          });
+        });
+      };
+
+      const updateHint = () => {
+        const draft = parseDraftInput();
+        if (!draft.length) {
+          liveHint.innerHTML = '1 character → <strong>字 汉字 Characters</strong> · word → <strong>▤ Vocabulary 词汇</strong> · 4-char idiom → <strong>❝ 成语</strong> (click any chip badge to switch).';
+          return;
+        }
+        liveHint.innerHTML = `Ready to file: ${draft.map((d) => `<strong style="font-family:var(--font-hanzi);">${escapeHtml(d.text)}</strong> → <strong>${kindMeta[d.kind].full}</strong>`).join(' · ')}`;
+      };
+
+      const addCurrentInput = () => {
+        const parsed = parseDraftInput();
+        if (!parsed.length) return;
+        for (const item of parsed) {
+          const existingIdx = focusItems.findIndex((x) => x.text === item.text);
+          if (existingIdx >= 0) {
+            focusItems[existingIdx].kind = item.kind;
+            if (item.meaning) focusItems[existingIdx].meaning = item.meaning;
+          } else {
+            focusItems.push(item);
+          }
+        }
+        textInput.value = '';
+        meaningInput.value = '';
+        renderChips();
+        updateHint();
+      };
+
+      renderChips();
+      textInput.addEventListener('input', updateHint);
+      kindSelect.addEventListener('change', updateHint);
+      textInput.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          addCurrentInput();
+        }
+      });
+      body.querySelector('#btn-add-focus-item').addEventListener('click', addCurrentInput);
+
+      body.querySelector('#q-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        // Capture anything still typed in the focus box even if user didn't click "+ Add"
+        addCurrentInput();
+
+        const mediaType = body.querySelector('#f-mtype').value;
+        const dateLabel = body.querySelector('#f-date').value.trim();
+        const sourceTitle = body.querySelector('#f-src').value.trim();
+        const quote = body.querySelector('#f-quote').value.trim();
+        const extraNotes = body.querySelector('#f-notes').value.trim();
+        const autoSaveFocus = body.querySelector('#f-focus-autosave').checked;
+        const focusWords = focusItems.map((x) => x.text);
+        const notes = extraNotes || (focusWords.length ? `Focus: ${focusWords.join(' · ')}` : '');
+        const srcLabel = sourceTitle ? `${sourceTitle}${dateLabel ? ` (${dateLabel})` : ''}` : dateLabel;
+
+        if (isEdit) {
+          updateMediaNote(existing.id, { mediaType, dateLabel, sourceTitle, quote, notes, focusWords });
+        } else {
+          upsertMediaNote({ mediaType, dateLabel, sourceTitle, quote, notes, focusWords });
+        }
+
+        const filedSummary = [];
+        if (autoSaveFocus && focusItems.length) {
+          for (const fi of focusItems) {
+            if (fi.kind === 'character') {
+              const singleChar = countHanzi(fi.text) === 1 ? fi.text : fi.text[0];
+              upsertCharacter({
+                character: singleChar,
+                word: countHanzi(fi.text) > 1 ? fi.text : '',
+                pinyin: '',
+                meaning: fi.meaning,
+                tag: 'c',
+                source: srcLabel,
+                notes: quote,
+              });
+              filedSummary.push(`${fi.text} → 字 汉字`);
+            } else if (fi.kind === 'chengyu') {
+              upsertChengyu({
+                chengyu: fi.text,
+                pinyin: '',
+                meaning: fi.meaning,
+                example: quote,
+                source: srcLabel,
+              });
+              filedSummary.push(`${fi.text} → ❝ 成语`);
+            } else {
+              upsertVocab({
+                word: fi.text,
+                pinyin: '',
+                meaning: fi.meaning,
+                tag: 'n',
+                example: quote,
+                source: srcLabel,
+              });
+              filedSummary.push(`${fi.text} → ▤ 词汇`);
+            }
+          }
+        }
+
+        try {
+          await flushSaveNow();
+        } catch (err) {
+          console.warn('[Biji] Cloud flush warning:', err);
+        }
+
         closeModal();
-        toast('Media quote saved!');
+        toast(
+          filedSummary.length
+            ? `Media quote saved + filed: ${filedSummary.join(', ')}`
+            : (isEdit ? 'Media quote updated!' : 'Media quote saved!')
+        );
         render();
       });
     });
@@ -1666,32 +2085,32 @@ function renderGlobalSearch() {
 
   for (const c of s.characters) {
     if (matches(c.character) || matches(c.word) || matches(c.pinyin) || matches(c.meaning)) {
-      rows.push({ view: 'characters', badge: '字 汉字', title: `${c.character}${c.word ? ' · ' + c.word : ''}`, sub: `${c.pinyin} ${c.meaning}` });
+      rows.push({ view: 'characters', id: c.id, badge: '字 汉字', title: `${c.character}${c.word ? ' · ' + c.word : ''}`, sub: `${c.pinyin} ${c.meaning}` });
     }
   }
   for (const v of s.vocab) {
     if (matches(v.word) || matches(v.pinyin) || matches(v.meaning) || matches(v.example)) {
-      rows.push({ view: 'vocab', badge: '▤ 词汇', title: v.word, sub: `${v.pinyin} — ${v.meaning}` });
+      rows.push({ view: 'vocab', id: v.id, badge: '▤ 词汇', title: v.word, sub: `${v.pinyin} — ${v.meaning}` });
     }
   }
   for (const c of s.chengyu) {
     if (matches(c.chengyu) || matches(c.pinyin) || matches(c.meaning) || matches(c.example)) {
-      rows.push({ view: 'chengyu', badge: '❝ 成语', title: c.chengyu, sub: `${c.pinyin} — ${c.meaning}` });
+      rows.push({ view: 'chengyu', id: c.id, badge: '❝ 成语', title: c.chengyu, sub: `${c.pinyin} — ${c.meaning}` });
     }
   }
   for (const c of s.colloquial) {
     if (matches(c.phrase) || matches(c.pinyin) || matches(c.meaning) || matches(c.example)) {
-      rows.push({ view: 'colloquial', badge: '⚡ 口语', title: c.phrase, sub: `${c.meaning}` });
+      rows.push({ view: 'colloquial', id: c.id, badge: '⚡ 口语', title: c.phrase, sub: `${c.meaning}` });
     }
   }
   for (const m of s.mediaNotes) {
     if (matches(m.quote) || matches(m.sourceTitle) || matches(m.notes)) {
-      rows.push({ view: 'media', badge: '▶ Media', title: m.sourceTitle, sub: m.quote.slice(0, 90) });
+      rows.push({ view: 'media', id: m.id, badge: '▶ Media', title: m.sourceTitle, sub: m.quote.slice(0, 90) });
     }
   }
   for (const d of s.dailyNotes) {
     if (matches(d.quote) || matches(d.speaker)) {
-      rows.push({ view: 'daily', badge: `☀ ${d.speaker}`, title: d.quote.slice(0, 80), sub: d.dateLabel });
+      rows.push({ view: 'daily', id: d.id, badge: `☀ ${d.speaker}`, title: d.quote.slice(0, 80), sub: d.dateLabel });
     }
   }
 
@@ -1705,7 +2124,7 @@ function renderGlobalSearch() {
       !rows.length
         ? '<div class="meta-text">No matches found. Try searching by 汉字, Pinyin (with or without tones), or English meaning.</div>'
         : rows.slice(0, 25).map((r) => `
-            <div class="search-result-item" data-sr-view="${r.view}">
+            <div class="search-result-item" data-sr-view="${r.view}" data-sr-id="${escapeHtml(r.id || '')}">
               <span class="badge badge-muted">${escapeHtml(r.badge)}</span>
               <strong style="margin-left:6px;font-family:var(--font-hanzi);">${escapeHtml(r.title)}</strong>
               <div class="meta-text" style="margin-top:3px;">${escapeHtml(r.sub)}</div>
@@ -1720,10 +2139,15 @@ function renderGlobalSearch() {
   });
   overlay.querySelectorAll('[data-sr-view]').forEach((el) => el.addEventListener('click', () => {
     const target = el.dataset.srView;
+    const targetId = el.dataset.srId || '';
     ui.search = '';
     document.getElementById('global-search').value = '';
     renderGlobalSearch();
-    switchView(target);
+    if (targetId && ['characters', 'vocab', 'chengyu', 'media'].includes(target)) {
+      jumpToCard(target, targetId);
+    } else {
+      switchView(target);
+    }
   }));
 }
 

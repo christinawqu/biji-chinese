@@ -450,6 +450,15 @@ export function upsertMediaNote(data) {
   return { item, merged: false };
 }
 
+export function updateMediaNote(id, patch) {
+  const item = state.mediaNotes.find((m) => m.id === id);
+  if (!item) return null;
+  Object.assign(item, patch, { updatedAt: Date.now() });
+  scheduleSave();
+  notify();
+  return item;
+}
+
 export function updateMediaSourceGroup(oldTitle, newTitle, newMediaType) {
   let updated = 0;
   for (const m of state.mediaNotes) {
