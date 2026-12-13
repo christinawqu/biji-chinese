@@ -47,6 +47,7 @@ import {
   upsertDailyNote,
   deleteDailyNote,
   saveScratchpadContent,
+  flushSaveNow,
   recordStudyReview,
   getAllReviewableItems,
 } from './store.js';
@@ -66,6 +67,7 @@ const ui = {
   inputDraft: '',
   inputMediaType: 'auto',
   inputPreview: null,
+  lastSavedSummary: null, // { added, merged, destinations: [{ view, label, items }] }
   practiceMode: 'flashcard', // 'flashcard' | 'quiz'
   practiceDeck: 'due', // 'due' | 'char_c' | 'characters' | 'vocab' | 'chengyu' | 'colloquial'
   practiceIdx: 0,
@@ -330,14 +332,29 @@ Mom: 鹰需要一片辽阔的地方来飞">${escapeHtml(ui.inputDraft)}</textare
         </div>
         ${
           !p
-            ? `<div class="empty-state" style="padding:36px 16px;">
-                Paste any Chinese notes on the left and click <strong>Analyze &amp; Sort</strong>.<br/><br/>
-                • 1-char &amp; <code>[c]</code> entries → <strong>字 汉字 Characters</strong><br/>
-                • 4-char idioms → <strong>❝ 成语 Chengyu</strong><br/>
-                • Words &amp; definitions → <strong>▤ Vocabulary</strong><br/>
-                • YouTube / RedNote / Comments → <strong>▶ Notes from Media</strong><br/>
-                • <code>Mom:</code> / <code>Dad:</code> quotes → <strong>☀ Daily &amp; Family</strong>
-              </div>`
+            ? (ui.lastSavedSummary
+                ? `<div class="card" style="background:var(--accent-jade-soft);border-color:#b2d6cb;padding:18px;">
+                    <strong style="color:var(--accent-jade);display:block;margin-bottom:8px;">✓ Saved ${ui.lastSavedSummary.added} new item${ui.lastSavedSummary.added === 1 ? '' : 's'}${ui.lastSavedSummary.merged ? ` (${ui.lastSavedSummary.merged} updated)` : ''}!</strong>
+                    <div style="display:flex;flex-direction:column;gap:8px;">
+                      ${ui.lastSavedSummary.destinations.map((d) => `
+                        <div class="flex-between" style="background:#fff;padding:8px 11px;border-radius:8px;border:1px solid var(--border-light);">
+                          <div>
+                            <strong>${d.label}</strong>
+                            <span class="meta-text" style="margin-left:6px;">${escapeHtml(d.items.slice(0, 5).join(' · '))}${d.items.length > 5 ? '…' : ''}</span>
+                          </div>
+                          <button type="button" class="btn btn-sm btn-jade" data-jump-saved="${d.view}">Open →</button>
+                        </div>
+                      `).join('')}
+                    </div>
+                  </div>`
+                : `<div class="empty-state" style="padding:36px 16px;">
+                    Paste any Chinese notes on the left and click <strong>Analyze &amp; Sort</strong>.<br/><br/>
+                    • 1-char &amp; <code>[c]</code> entries → <strong>字 汉字 Characters</strong><br/>
+                    • 4-char idioms → <strong>❝ 成语 Chengyu</strong><br/>
+                    • Words &amp; definitions (e.g. <code>剐蹭 - to scrape</code>) → <strong>▤ Vocabulary</strong><br/>
+                    • YouTube / RedNote / Comments → <strong>▶ Notes from Media</strong><br/>
+                    • <code>Mom:</code> / <code>Dad:</code> quotes → <strong>☀ Daily &amp; Family</strong>
+                  </div>`)
             : `
               <div style="max-height:260px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;">
                 ${p.characters.length ? `<div><span class="badge badge-c">字 汉字 (${p.characters.length})</span> ${p.characters.map((c) => escapeHtml(c.character + (c.word ? ` (${c.word})` : ''))).join(' · ')}</div>` : ''}
@@ -385,26 +402,56 @@ Mom: 鹰需要一片辽阔的地方来飞">${escapeHtml(ui.inputDraft)}</textare
     ui.inputPreview = parseChineseInput(ui.inputDraft, ui.inputMediaType);
     render();
   });
-  root.querySelector('#btn-commit-import')?.addEventListener('click', () => {
+  root.querySelector('#btn-commit-import')?.addEventListener('click', async () => {
     if (!ui.inputPreview) return;
     let added = 0;
     let merged = 0;
+    const destinations = [];
     const track = (res) => {
       if (!res.item) return;
       if (res.merged) merged++;
       else added++;
     };
-    ui.inputPreview.characters.forEach((x) => track(upsertCharacter(x)));
-    ui.inputPreview.vocab.forEach((x) => track(upsertVocab(x)));
-    ui.inputPreview.chengyu.forEach((x) => track(upsertChengyu(x)));
-    ui.inputPreview.colloquial.forEach((x) => track(upsertColloquial(x)));
-    ui.inputPreview.mediaNotes.forEach((x) => track(upsertMediaNote(x)));
-    ui.inputPreview.dailyNotes.forEach((x) => track(upsertDailyNote(x)));
+    if (ui.inputPreview.characters.length) {
+      ui.inputPreview.characters.forEach((x) => track(upsertCharacter(x)));
+      destinations.push({ view: 'characters', label: '字 汉字 Characters', items: ui.inputPreview.characters.map((x) => x.character) });
+    }
+    if (ui.inputPreview.vocab.length) {
+      ui.inputPreview.vocab.forEach((x) => track(upsertVocab(x)));
+      destinations.push({ view: 'vocab', label: '▤ Vocabulary 词汇', items: ui.inputPreview.vocab.map((x) => x.word) });
+    }
+    if (ui.inputPreview.chengyu.length) {
+      ui.inputPreview.chengyu.forEach((x) => track(upsertChengyu(x)));
+      destinations.push({ view: 'chengyu', label: '❝ 成语 Chengyu', items: ui.inputPreview.chengyu.map((x) => x.chengyu) });
+    }
+    if (ui.inputPreview.colloquial.length) {
+      ui.inputPreview.colloquial.forEach((x) => track(upsertColloquial(x)));
+      destinations.push({ view: 'colloquial', label: '⚡ Colloquial 口语', items: ui.inputPreview.colloquial.map((x) => x.phrase) });
+    }
+    if (ui.inputPreview.mediaNotes.length) {
+      ui.inputPreview.mediaNotes.forEach((x) => track(upsertMediaNote(x)));
+      destinations.push({ view: 'media', label: '▶ Notes from Media', items: ui.inputPreview.mediaNotes.map((x) => x.sourceTitle) });
+    }
+    if (ui.inputPreview.dailyNotes.length) {
+      ui.inputPreview.dailyNotes.forEach((x) => track(upsertDailyNote(x)));
+      destinations.push({ view: 'daily', label: '☀ Daily & Family', items: ui.inputPreview.dailyNotes.map((x) => x.speaker) });
+    }
 
+    try {
+      await flushSaveNow();
+    } catch (err) {
+      console.warn('[Biji] Cloud flush warning:', err);
+    }
+
+    ui.lastSavedSummary = { added, merged, destinations };
     ui.inputDraft = '';
     ui.inputPreview = null;
     toast(`Saved ${added} new items (${merged} existing updated/skipped).`);
     render();
+  });
+
+  root.querySelectorAll('[data-jump-saved]').forEach((btn) => {
+    btn.addEventListener('click', () => switchView(btn.dataset.jumpSaved));
   });
 
   root.querySelectorAll('[data-quick-modal]').forEach((btn) => {

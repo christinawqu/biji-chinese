@@ -151,10 +151,41 @@ export function parseChineseInput(rawText, defaultMediaType = 'auto') {
       continue;
     }
 
-    // Creator / Title line (e.g. "陈一枝 - 如何理财", "**夏冰雹 - ...**", "《今日说法》...")
+    // Strip markdown bold markers once so every rule below inspects clean text
     const stripped = line.replace(/^\*\*|\*\*$/g, '').trim();
+    const { tag, cleaned } = extractTag(stripped);
+
+    // Short word + definition line (e.g. "剐蹭 - to scrape", "剐蹭 = fender bender", "剐蹭：擦伤", "追溯 [n]")
+    // Must run BEFORE looksLikeSource so "剐蹭 - to scrape" is NEVER mistaken for a YouTube creator title!
+    const defMatch = /^([\u4e00-\u9fff·/（）()\s]{1,12}?)\s*(=|：|:|—|–|-)\s*(.+)$/.exec(cleaned);
+    const leftClean = defMatch ? defMatch[1].replace(/\([^)]*\)/g, '').trim() : '';
+    const sepChar = defMatch ? defMatch[2] : '';
+    const rightClean = defMatch ? defMatch[3].trim() : '';
+    const isExplicitDefSep = sepChar === '=' || sepChar === ':' || sepChar === '：';
+    const rightIsEnglishOrPinyin = !hasHanzi(rightClean) || /[a-zA-Z]/.test(rightClean);
+    const rightIsWordDef =
+      Boolean(defMatch) &&
+      hasHanzi(leftClean) &&
+      countHanzi(leftClean) >= 1 &&
+      countHanzi(leftClean) <= 6 &&
+      (isExplicitDefSep || rightIsEnglishOrPinyin) &&
+      !/^《/.test(stripped);
+
+    if (rightIsWordDef) {
+      pendingWords.push({ word: leftClean, meaning: rightClean, tag });
+      continue;
+    }
+
+    // Chinese word followed directly by space + English/Pinyin definition (e.g. "剐蹭 to scrape / graze")
+    const spaceDefMatch = /^([\u4e00-\u9fff]{1,6})\s+([a-zA-Zāáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜ].+)$/.exec(cleaned);
+    if (spaceDefMatch) {
+      pendingWords.push({ word: spaceDefMatch[1].trim(), meaning: spaceDefMatch[2].trim(), tag });
+      continue;
+    }
+
+    // Creator / Title line (e.g. "陈一枝 - 如何理财", "**夏冰雹 - ...**", "《今日说法》...")
     const looksLikeSource =
-      (/^[^，。！？]{2,24}\s+[-—]\s+.+/.test(stripped) && stripped.length <= 100) ||
+      (/^[^，。！？]{2,24}\s+[-—]\s+.+/.test(stripped) && stripped.length <= 100 && hasHanzi(stripped.split(/\s+[-—]\s+/)[1] || '')) ||
       /^《.+》/.test(stripped) ||
       /\((?:Baidu|Wikipedia|Starbucks|小红书|RedNote)\)/i.test(stripped);
 
@@ -169,16 +200,6 @@ export function parseChineseInput(rawText, defaultMediaType = 'auto') {
     // Timestamp line
     if (/^\d{1,2}:\d{2}$/.test(line)) continue;
 
-    // Short word / term line (e.g. "追溯 [n]", "规避，占据 [n]", "见多识广 = tener mucho mundo")
-    const { tag, cleaned } = extractTag(line);
-    const hasEq = /^(.+?)\s*=\s*(.+)$/.exec(cleaned);
-    if (hasEq && hasHanzi(hasEq[1]) && hasEq[1].trim().length <= 12) {
-      const w = hasEq[1].trim();
-      const def = hasEq[2].trim();
-      pendingWords.push({ word: w, meaning: def, tag });
-      continue;
-    }
-
     const isShortWordLine =
       hasHanzi(cleaned) &&
       cleaned.length <= 16 &&
@@ -191,6 +212,20 @@ export function parseChineseInput(rawText, defaultMediaType = 'auto') {
         pendingWords.push({ word: p, meaning: '', tag });
       }
       continue;
+    }
+
+    // English/Pinyin definition on the line right after a Chinese word (e.g. "剐蹭\nto scrape")
+    if (
+      pendingWords.length > 0 &&
+      !hasHanzi(stripped) &&
+      !/^https?:\/\//i.test(stripped) &&
+      stripped.length <= 120
+    ) {
+      const lastPw = pendingWords[pendingWords.length - 1];
+      if (!lastPw.meaning) {
+        lastPw.meaning = stripped;
+        continue;
+      }
     }
 
     // Otherwise, it's a full Chinese quote / example sentence!
@@ -263,15 +298,48 @@ export function parseChineseInput(rawText, defaultMediaType = 'auto') {
   }
 
   // Flush any leftover standalone words without example quotes
-  for (const pw of pendingWords) {
+  const pushStandalone = (pw, src) => {
     const cleanW = pw.word.replace(/\(.*?\)/g, '').trim();
+    const parenMeaning = (pw.word.match(/\(([^)]+)\)/) || [])[1] || '';
+    const meaning = pw.meaning || parenMeaning;
     const hCount = countHanzi(cleanW);
     if (hCount === 1) {
-      result.characters.push({ character: cleanW, word: '', pinyin: '', meaning: pw.meaning, tag: pw.tag || 'c', source: curSource || curDate });
+      result.characters.push({ character: cleanW, word: '', pinyin: '', meaning, tag: pw.tag || 'c', source: src });
     } else if (hCount === 4) {
-      result.chengyu.push({ chengyu: cleanW, pinyin: '', meaning: pw.meaning, example: '', source: curSource || curDate });
+      result.chengyu.push({ chengyu: cleanW, pinyin: '', meaning, example: '', source: src });
     } else if (hCount >= 2) {
-      result.vocab.push({ word: cleanW, pinyin: '', meaning: pw.meaning, tag: pw.tag || 'n', example: '', source: curSource || curDate });
+      result.vocab.push({ word: cleanW, pinyin: '', meaning, tag: pw.tag || 'n', example: '', source: src });
+      if (pw.tag === 'c') {
+        result.characters.push({
+          character: cleanW[0],
+          word: cleanW,
+          pinyin: '',
+          meaning,
+          tag: 'c',
+          source: src,
+          notes: 'Know spoken word — recognize characters [c]',
+        });
+      }
+    }
+  };
+
+  for (const pw of pendingWords) {
+    pushStandalone(pw, curSource || curDate);
+  }
+
+  // Fallback: if nothing was detected because a single "word - Chinese definition" line was treated as curSource
+  const totalParsed =
+    result.characters.length +
+    result.vocab.length +
+    result.chengyu.length +
+    result.colloquial.length +
+    result.mediaNotes.length +
+    result.dailyNotes.length;
+
+  if (totalParsed === 0 && curSource) {
+    const fb = /^([\u4e00-\u9fff·/（）()\s]{1,12}?)\s*[-—–]\s*(.+)$/.exec(curSource);
+    if (fb && countHanzi(fb[1]) >= 1 && countHanzi(fb[1]) <= 6) {
+      pushStandalone({ word: fb[1].trim(), meaning: fb[2].trim(), tag: 'n' }, curDate);
     }
   }
 

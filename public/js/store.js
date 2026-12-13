@@ -122,6 +122,22 @@ function persistLocal() {
   } catch (_) {}
 }
 
+export async function flushSaveNow() {
+  persistLocal();
+  clearTimeout(saveTimer);
+  if (cloudUser) {
+    await saveCloudState(cloudUser.id, state);
+  } else {
+    try {
+      await fetch('/api/state', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(state),
+      });
+    } catch (_) {}
+  }
+}
+
 function scheduleSave() {
   persistLocal();
   clearTimeout(saveTimer);
