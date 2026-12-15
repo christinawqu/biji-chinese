@@ -1414,7 +1414,13 @@ function renderMediaView(root) {
                     ${g.dateLabel ? `<span class="badge badge-muted">${escapeHtml(g.dateLabel)}</span>` : ''}
                     <span class="badge badge-muted">${g.items.length} quote${g.items.length > 1 ? 's' : ''}</span>
                   </div>
-                  <button type="button" class="btn btn-ghost btn-xs" data-edit-group="${escapeHtml(g.sourceTitle)}" data-group-type="${g.mediaType}">✎ Edit Source</button>
+                  <div class="flex-row">
+                    <button type="button" class="btn btn-jade btn-xs"
+                      data-add-to-group="${escapeHtml(g.sourceTitle)}"
+                      data-group-type="${escapeHtml(g.mediaType)}"
+                      data-group-date="${escapeHtml(g.dateLabel || '')}">+ Add Quote</button>
+                    <button type="button" class="btn btn-ghost btn-xs" data-edit-group="${escapeHtml(g.sourceTitle)}" data-group-type="${g.mediaType}">✎ Edit Source</button>
+                  </div>
                 </div>
                 <div class="source-group-body">
                   ${g.items.map((m) => {
@@ -1471,6 +1477,14 @@ function renderMediaView(root) {
   wireJumpButtons(root);
   root.querySelector('#btn-add-media').addEventListener('click', () => openQuickAddModal('media'));
   root.querySelector('#btn-media-bulk').addEventListener('click', () => switchView('input'));
+  root.querySelectorAll('[data-add-to-group]').forEach((b) => b.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openQuickAddModal('media', null, {
+      sourceTitle: b.dataset.addToGroup,
+      mediaType: b.dataset.groupType || 'youtube',
+      dateLabel: b.dataset.groupDate || '',
+    });
+  }));
   root.querySelectorAll('[data-mf]').forEach((b) => b.addEventListener('click', () => { ui.mediaFilter = b.dataset.mf; render(); }));
   root.querySelectorAll('[data-edit-media]').forEach((b) => b.addEventListener('click', () => {
     const m = s.mediaNotes.find((x) => x.id === b.dataset.editMedia);
@@ -1841,7 +1855,7 @@ function renderQuizCardHtml(cur, all) {
 // ============================================================================
 // Quick Add / Edit Modals
 // ============================================================================
-function openQuickAddModal(kind, existing = null) {
+function openQuickAddModal(kind, existing = null, prefill = null) {
   const isEdit = Boolean(existing);
   if (kind === 'character') {
     openModal(isEdit ? `Edit 汉字: ${existing.character}` : 'Add 汉字 Character', `
@@ -2030,17 +2044,50 @@ function openQuickAddModal(kind, existing = null) {
       meaning: '',
     }));
 
-    openModal(isEdit ? 'Edit Media Quote' : 'Add Media Quote', `
+    const initMediaType = existing?.mediaType || prefill?.mediaType || 'youtube';
+    const initDate = existing?.dateLabel || prefill?.dateLabel || '';
+    const initSourceTitle = existing?.sourceTitle || prefill?.sourceTitle || '';
+
+    // Build deduplicated list of existing media sources for 1-click selection
+    const existingSources = [];
+    const seenSrc = new Set();
+    for (const m of getState().mediaNotes) {
+      const t = (m.sourceTitle || '').trim();
+      if (!t || seenSrc.has(t)) continue;
+      seenSrc.add(t);
+      existingSources.push({ sourceTitle: t, mediaType: m.mediaType || 'youtube', dateLabel: m.dateLabel || '' });
+    }
+
+    const modalHeading = isEdit
+      ? 'Edit Media Quote'
+      : (prefill?.sourceTitle ? `Add Quote · ${prefill.sourceTitle.slice(0, 36)}${prefill.sourceTitle.length > 36 ? '…' : ''}` : 'Add Media Quote');
+
+    openModal(modalHeading, `
       <form id="q-form">
+        ${
+          !isEdit && existingSources.length
+            ? `<div class="form-group">
+                <label class="form-label">Use Existing Source (optional)</label>
+                <select class="select" id="f-existing-src">
+                  <option value="">— New source / type title below —</option>
+                  ${existingSources.map((src, idx) => {
+                    const selected = initSourceTitle && src.sourceTitle === initSourceTitle ? 'selected' : '';
+                    const ti = MEDIA_TYPES.find((t) => t.id === src.mediaType) || MEDIA_TYPES[0];
+                    return `<option value="${idx}" ${selected}>${ti.icon} ${escapeHtml(src.sourceTitle)}${src.dateLabel ? ` (${escapeHtml(src.dateLabel)})` : ''}</option>`;
+                  }).join('')}
+                </select>
+              </div>`
+            : ''
+        }
         <div class="grid-2">
           <div class="form-group"><label class="form-label">Source Type</label>
             <select class="select" id="f-mtype">
-              ${MEDIA_TYPES.map((t) => `<option value="${t.id}" ${(existing?.mediaType || 'youtube') === t.id ? 'selected' : ''}>${t.icon} ${t.label}</option>`).join('')}
+              ${MEDIA_TYPES.map((t) => `<option value="${t.id}" ${initMediaType === t.id ? 'selected' : ''}>${t.icon} ${t.label}</option>`).join('')}
             </select>
           </div>
-          <div class="form-group"><label class="form-label">Date</label><input class="input" id="f-date" value="${escapeHtml(existing?.dateLabel || '')}" placeholder="e.g. 12/13" /></div>
+          <div class="form-group"><label class="form-label">Date</label><input class="input" id="f-date" value="${escapeHtml(initDate)}" placeholder="e.g. 12/15" /></div>
         </div>
-        <div class="form-group"><label class="form-label">Creator / Video / Post Title *</label><input class="input" id="f-src" value="${escapeHtml(existing?.sourceTitle || '')}" required placeholder="e.g. 陈一枝 - ..., 今日说法《...》" /></div>
+        <div class="form-group"><label class="form-label">Creator / Video / Post Title *</label><input class="input" id="f-src" value="${escapeHtml(initSourceTitle)}" required placeholder="e.g. 陈一枝 - ..., 今日说法《...》" /></div>
         <div class="form-group"><label class="form-label">Chinese Quote *</label><textarea class="textarea" id="f-quote" required style="min-height:84px;">${escapeHtml(existing?.quote || '')}</textarea></div>
 
         <div class="focus-composer">
@@ -2070,6 +2117,29 @@ function openQuickAddModal(kind, existing = null) {
         <button type="submit" class="btn btn-primary">${isEdit ? 'Save Changes' : 'Save Quote & Focus Items'}</button>
       </form>
     `, (body) => {
+      const existingSelect = body.querySelector('#f-existing-src');
+      const mtypeSelect = body.querySelector('#f-mtype');
+      const dateInput = body.querySelector('#f-date');
+      const srcInput = body.querySelector('#f-src');
+      const quoteTextarea = body.querySelector('#f-quote');
+
+      if (existingSelect) {
+        existingSelect.addEventListener('change', () => {
+          const val = existingSelect.value;
+          if (val === '') return;
+          const picked = existingSources[Number(val)];
+          if (!picked) return;
+          srcInput.value = picked.sourceTitle;
+          mtypeSelect.value = picked.mediaType;
+          if (picked.dateLabel) dateInput.value = picked.dateLabel;
+          quoteTextarea.focus();
+        });
+      }
+
+      if (prefill?.sourceTitle) {
+        requestAnimationFrame(() => quoteTextarea.focus());
+      }
+
       const focusItems = [...initialItems];
       const textInput = body.querySelector('#f-focus-text');
       const kindSelect = body.querySelector('#f-focus-kind');
