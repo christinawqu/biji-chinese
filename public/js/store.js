@@ -6,6 +6,7 @@
 
 import { createInitialSrs, reviewItemSrs, startOfDay, DAY_MS } from './srs.js';
 import { loadCloudState, saveCloudState } from './supabaseClient.js';
+import { normalizeDateWithYear, isShorthandYtSource } from './pinyin.js';
 
 const STORAGE_KEY = 'biji_chinese_state_v1';
 const SCRATCHPAD_BACKUP_KEY = 'biji_scratchpad_backup_v1';
@@ -160,6 +161,34 @@ function scheduleSave() {
   }, 450);
 }
 
+function normalizeStateDatesAndSources(st) {
+  if (!st) return st;
+  const cleanSrc = (src) => {
+    const s = String(src || '').trim();
+    if (!s || isShorthandYtSource(s)) return '';
+    return normalizeDateWithYear(s);
+  };
+  (st.mediaNotes || []).forEach((m) => {
+    if (m.dateLabel) m.dateLabel = normalizeDateWithYear(m.dateLabel);
+  });
+  (st.dailyNotes || []).forEach((d) => {
+    if (d.dateLabel) d.dateLabel = normalizeDateWithYear(d.dateLabel);
+  });
+  (st.characters || []).forEach((c) => {
+    if (c.source) c.source = cleanSrc(c.source);
+  });
+  (st.vocab || []).forEach((v) => {
+    if (v.source) v.source = cleanSrc(v.source);
+  });
+  (st.chengyu || []).forEach((c) => {
+    if (c.source) c.source = cleanSrc(c.source);
+  });
+  (st.colloquial || []).forEach((c) => {
+    if (c.source) c.source = cleanSrc(c.source);
+  });
+  return st;
+}
+
 export async function initStore() {
   // Try local /api/state first, then localStorage
   try {
@@ -182,6 +211,7 @@ export async function initStore() {
     } catch (_) {}
   }
 
+  normalizeStateDatesAndSources(state);
   state.scratchpad = reconcileScratchpadWithBackup(state.scratchpad);
   if (!state.scratchpad.length) state.scratchpad = createEmptyState().scratchpad;
   notify();
@@ -196,7 +226,7 @@ export async function hydrateForSignedInUser(user) {
   }
   const cloud = await loadCloudState(user.id);
   if (cloud) {
-    state = {
+    state = normalizeStateDatesAndSources({
       characters: cloud.characters || [],
       vocab: cloud.vocab || [],
       chengyu: cloud.chengyu || [],
@@ -207,7 +237,7 @@ export async function hydrateForSignedInUser(user) {
         cloud.scratchpad?.length ? cloud.scratchpad : createEmptyState().scratchpad
       ),
       settings: cloud.settings || createEmptyState().settings,
-    };
+    });
     persistLocal();
     notify();
   }
@@ -435,7 +465,7 @@ export function upsertMediaNote(data) {
     id: data.id || genId('zhm'),
     mediaType: data.mediaType || 'youtube',
     sourceTitle: (data.sourceTitle || 'Chinese Note').trim(),
-    dateLabel: (data.dateLabel || '').trim(),
+    dateLabel: normalizeDateWithYear(data.dateLabel || ''),
     quote,
     notes: (data.notes || '').trim(),
     timestampLabel: (data.timestampLabel || '').trim(),
@@ -453,7 +483,9 @@ export function upsertMediaNote(data) {
 export function updateMediaNote(id, patch) {
   const item = state.mediaNotes.find((m) => m.id === id);
   if (!item) return null;
-  Object.assign(item, patch, { updatedAt: Date.now() });
+  const cleanPatch = { ...patch };
+  if ('dateLabel' in cleanPatch) cleanPatch.dateLabel = normalizeDateWithYear(cleanPatch.dateLabel || '');
+  Object.assign(item, cleanPatch, { updatedAt: Date.now() });
   scheduleSave();
   notify();
   return item;
@@ -490,7 +522,7 @@ export function upsertDailyNote(data) {
   const item = {
     id: data.id || genId('zhd'),
     speaker: (data.speaker || 'Daily').trim(),
-    dateLabel: (data.dateLabel || '').trim(),
+    dateLabel: normalizeDateWithYear(data.dateLabel || ''),
     quote,
     notes: (data.notes || '').trim(),
     createdAt: Date.now(),

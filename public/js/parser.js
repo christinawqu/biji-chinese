@@ -8,7 +8,7 @@
  *   - Auto-routes 4-char idioms → 成语, single chars / [c] → 汉字, etc.
  */
 
-import { countHanzi, hasHanzi } from './pinyin.js';
+import { countHanzi, hasHanzi, normalizeDateWithYear } from './pinyin.js';
 
 export function detectMediaTypeFromTitle(title) {
   const s = String(title || '').toLowerCase();
@@ -114,9 +114,9 @@ export function parseChineseInput(rawText, defaultMediaType = 'auto') {
     // Skip legend lines or tone helper line
     if (/^\[[crn]\]\s*=/.test(line) || /^[ǖǘǚǜ,\s]+$/.test(line)) continue;
 
-    // Date line (e.g. 12/05 or 10/31-11/)
-    if (/^\d{1,2}\/\d{1,2}(?:[-–]\d{0,2}\/?\d{0,2})?$/.test(line)) {
-      curDate = line;
+    // Date line (e.g. 12/05 or 12/05/2026 or 10/31-11/)
+    if (/^\d{1,2}\/\d{1,2}(?:\/\d{4})?(?:[-–]\d{0,2}\/?\d{0,2})?$/.test(line)) {
+      curDate = normalizeDateWithYear(line);
       inComment = false;
       continue;
     }

@@ -68,6 +68,23 @@ export function countHanzi(str) {
 }
 
 /**
+ * Ensures MM/DD dates include a 4-digit year (defaults to 2026, e.g. "11/12" -> "11/12/2026").
+ * Leaves dates that already have a year (e.g. "11/12/2026" or "12/05/2025") untouched.
+ */
+export function normalizeDateWithYear(str, defaultYear = '2026') {
+  const raw = String(str ?? '').trim();
+  if (!raw) return '';
+  return raw.replace(/(^|[^0-9/])(\d{1,2}\/\d{1,2})(?=$|[^0-9/])/g, `$1$2/${defaultYear}`);
+}
+
+/**
+ * Detects legacy Obsidian shorthand sources like "Yt 11/18", "Yt 11/18/2026", "Yt Comment 11/11".
+ */
+export function isShorthandYtSource(str) {
+  return /^(?:yt|youtube)(?:\s+comment)?\s+\d{1,2}\/\d{1,2}/i.test(String(str || '').trim());
+}
+
+/**
  * Speaks Mandarin Chinese using Web Speech API (prefers zh-CN / Ting-Ting / Meijia voices).
  */
 export function speakChinese(text, rate = 0.9) {

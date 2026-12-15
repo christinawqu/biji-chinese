@@ -9,6 +9,8 @@ import {
   speakChinese,
   highlightChineseQuote,
   countHanzi,
+  normalizeDateWithYear,
+  isShorthandYtSource,
   TONE_KEYS,
 } from './pinyin.js';
 import { isDueForReview, formatRelativeDate } from './srs.js';
@@ -22,8 +24,6 @@ import {
 } from './supabaseClient.js';
 import {
   MEDIA_TYPES,
-  TAG_META,
-  COLLOQ_CATEGORIES,
   initStore,
   subscribe,
   getState,
@@ -261,7 +261,7 @@ function updateSidebarAndBanner() {
     if (dueCount > 0 && ui.view !== 'practice' && ui.view !== 'reviews') {
       banner.classList.remove('hidden');
       banner.innerHTML = `
-        <div><strong>◷ ${dueCount} Chinese items</strong> ready for spaced review (including ${s.characters.filter((c) => c.tag === 'c').length} <code>[c]</code> character recognition cards).</div>
+        <div><strong>◷ ${dueCount} Chinese items</strong> ready for spaced review.</div>
         <button type="button" class="btn btn-primary btn-sm" id="banner-start-review">Review Now</button>
       `;
       banner.querySelector('#banner-start-review')?.addEventListener('click', () => {
@@ -343,7 +343,7 @@ function findSourceTarget(item, s) {
   const rawSource = String(item?.source || '').trim();
   const rawEx = String(item?.example || item?.notes || '').trim();
   const cleanSource = rawSource
-    .replace(/\s*\(\d{1,2}\/\d{1,2}[^)]*\)\s*$/, '')
+    .replace(/\s*\(\d{1,2}\/\d{1,2}(?:\/\d{4})?[^)]*\)\s*$/, '')
     .trim();
   const norm = (str) => String(str || '').toLowerCase().replace(/\s+/g, ' ').trim();
   const cNorm = norm(cleanSource);
@@ -356,35 +356,188 @@ function findSourceTarget(item, s) {
         ? quoteHits.find((m) => norm(m.sourceTitle) === cNorm || norm(m.sourceTitle).includes(cNorm) || cNorm.includes(norm(m.sourceTitle)))
         : null;
       const chosen = exactHit || quoteHits[0];
-      return { view: 'media', id: chosen.id, icon: '▶', title: chosen.sourceTitle };
+      return { view: 'media', id: chosen.id, icon: '▶', title: chosen.sourceTitle, dateLabel: normalizeDateWithYear(chosen.dateLabel || ''), quote: chosen.quote || '' };
     }
   }
 
   // 2. Match Media Notes by sourceTitle (exact, then partial)
-  if (cNorm.length >= 2) {
+  if (cNorm.length >= 2 && !isShorthandYtSource(rawSource)) {
     const exactTitle = s.mediaNotes.find((m) => norm(m.sourceTitle) === cNorm);
-    if (exactTitle) return { view: 'media', id: exactTitle.id, icon: '▶', title: exactTitle.sourceTitle };
+    if (exactTitle) return { view: 'media', id: exactTitle.id, icon: '▶', title: exactTitle.sourceTitle, dateLabel: normalizeDateWithYear(exactTitle.dateLabel || ''), quote: exactTitle.quote || '' };
 
     if (cNorm.length >= 3) {
       const partialTitle = s.mediaNotes.find((m) => {
         const mn = norm(m.sourceTitle);
         return mn.length >= 3 && (mn.includes(cNorm) || cNorm.includes(mn));
       });
-      if (partialTitle) return { view: 'media', id: partialTitle.id, icon: '▶', title: partialTitle.sourceTitle };
+      if (partialTitle) return { view: 'media', id: partialTitle.id, icon: '▶', title: partialTitle.sourceTitle, dateLabel: normalizeDateWithYear(partialTitle.dateLabel || ''), quote: partialTitle.quote || '' };
     }
   }
 
   // 3. Match Daily & Family Notes by quote or speaker
   if (rawEx.length >= 6) {
     const dailyQuote = s.dailyNotes.find((d) => d.quote && (d.quote.includes(rawEx) || rawEx.includes(d.quote)));
-    if (dailyQuote) return { view: 'daily', id: dailyQuote.id, icon: '☀', title: dailyQuote.speaker };
+    if (dailyQuote) return { view: 'daily', id: dailyQuote.id, icon: '☀', title: dailyQuote.speaker, dateLabel: normalizeDateWithYear(dailyQuote.dateLabel || ''), quote: dailyQuote.quote || '' };
   }
   if (cNorm) {
     const dailySpeaker = s.dailyNotes.find((d) => norm(d.speaker) === cNorm || (cNorm.includes(norm(d.speaker)) && norm(d.speaker).length >= 3));
-    if (dailySpeaker) return { view: 'daily', id: dailySpeaker.id, icon: '☀', title: dailySpeaker.speaker };
+    if (dailySpeaker) return { view: 'daily', id: dailySpeaker.id, icon: '☀', title: dailySpeaker.speaker, dateLabel: normalizeDateWithYear(dailySpeaker.dateLabel || ''), quote: dailySpeaker.quote || '' };
   }
 
   return null;
+}
+
+function getRelatedMediaForItem(kind, item, s) {
+  if (!item) return [];
+  if (kind === 'character') {
+    return getRelatedMediaForCharacter(item, getRelatedForCharacter(item, s), s);
+  }
+  const results = [];
+  const seen = new Set();
+  const addMedia = (m) => {
+    if (!m) return;
+    const key = `media:${m.id}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    results.push({
+      view: 'media',
+      id: m.id,
+      icon: '▶',
+      title: m.sourceTitle || 'Chinese Note',
+      dateLabel: normalizeDateWithYear(m.dateLabel || ''),
+      quote: m.quote || '',
+    });
+  };
+  const addDaily = (d) => {
+    if (!d) return;
+    const key = `daily:${d.id}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    results.push({
+      view: 'daily',
+      id: d.id,
+      icon: '☀',
+      title: d.speaker || 'Daily',
+      dateLabel: normalizeDateWithYear(d.dateLabel || ''),
+      quote: d.quote || '',
+    });
+  };
+  const direct = findSourceTarget(item, s);
+  if (direct) {
+    if (direct.view === 'media') addMedia(s.mediaNotes.find((m) => m.id === direct.id));
+    else if (direct.view === 'daily') addDaily(s.dailyNotes.find((d) => d.id === direct.id));
+  }
+  const term = String(item.word || item.chengyu || item.phrase || '').trim();
+  if (term.length >= 2) {
+    s.mediaNotes.forEach((m) => {
+      if ((m.focusWords || []).includes(term) || (m.quote && m.quote.includes(term))) addMedia(m);
+    });
+    s.dailyNotes.forEach((d) => {
+      if (d.quote && d.quote.includes(term)) addDaily(d);
+    });
+  }
+  return results;
+}
+
+function getExistingMediaSources(s) {
+  const existingSources = [];
+  const seenSrc = new Set();
+  for (const m of (s.mediaNotes || [])) {
+    const t = (m.sourceTitle || '').trim();
+    if (!t || seenSrc.has(t)) continue;
+    seenSrc.add(t);
+    existingSources.push({
+      sourceTitle: t,
+      mediaType: m.mediaType || 'youtube',
+      dateLabel: normalizeDateWithYear(m.dateLabel || ''),
+    });
+  }
+  return existingSources;
+}
+
+function formatSourceLabel(title, dateLabel) {
+  const t = String(title || '').trim();
+  const d = normalizeDateWithYear(dateLabel || '');
+  if (!t) return d;
+  return d ? `${t} (${d})` : t;
+}
+
+function renderModalLinkedMediaSection(kind, existing, s) {
+  const linkedMedia = existing ? getRelatedMediaForItem(kind, existing, s) : [];
+  const existingSources = getExistingMediaSources(s);
+  const rawSrc = String(existing?.source || '').trim();
+  const cleanExistingSrc = rawSrc && !isShorthandYtSource(rawSrc) ? normalizeDateWithYear(rawSrc) : '';
+  const effectiveSource =
+    cleanExistingSrc ||
+    (linkedMedia.length ? formatSourceLabel(linkedMedia[0].title, linkedMedia[0].dateLabel) : '');
+
+  const linkedBoxHtml = linkedMedia.length
+    ? `
+      <div class="modal-linked-media">
+        <div class="form-label" style="margin:0;">Linked Media Source${linkedMedia.length > 1 ? 's' : ''} (${linkedMedia.length})</div>
+        ${linkedMedia.slice(0, 4).map((lm) => `
+          <div class="modal-linked-media-item">
+            <div class="flex-between">
+              <strong style="font-size:13px;">${lm.icon} ${escapeHtml(formatSourceLabel(lm.title, lm.dateLabel))}</strong>
+              <button type="button" class="btn btn-ghost btn-xs" data-modal-jump-view="${lm.view}" data-modal-jump-id="${escapeHtml(lm.id)}">Open Quote ↗</button>
+            </div>
+            ${lm.quote ? `<div class="modal-linked-media-quote">“${escapeHtml(lm.quote.slice(0, 140))}${lm.quote.length > 140 ? '…' : ''}”</div>` : ''}
+          </div>
+        `).join('')}
+      </div>
+    `
+    : '';
+
+  const pickerHtml = existingSources.length
+    ? `
+      <div class="form-group">
+        <label class="form-label">Link / Pick Media Source</label>
+        <select class="select" id="f-pick-source">
+          <option value="">— Keep custom source below or pick a media source —</option>
+          ${existingSources.map((src, idx) => {
+            const label = formatSourceLabel(src.sourceTitle, src.dateLabel);
+            const ti = MEDIA_TYPES.find((t) => t.id === src.mediaType) || MEDIA_TYPES[0];
+            const sel = effectiveSource && effectiveSource.startsWith(src.sourceTitle) ? 'selected' : '';
+            return `<option value="${idx}" ${sel}>${ti.icon} ${escapeHtml(label)}</option>`;
+          }).join('')}
+        </select>
+      </div>
+    `
+    : '';
+
+  return {
+    effectiveSource,
+    existingSources,
+    html: `
+      ${linkedBoxHtml}
+      ${pickerHtml}
+      <div class="form-group">
+        <label class="form-label">Source</label>
+        <input class="input" id="f-source" value="${escapeHtml(effectiveSource)}" placeholder="e.g. 陈一枝 - ... (11/18/2026)" />
+      </div>
+    `,
+  };
+}
+
+function wireModalLinkedMedia(body, existingSources) {
+  const picker = body.querySelector('#f-pick-source');
+  const srcInput = body.querySelector('#f-source');
+  if (picker && srcInput) {
+    picker.addEventListener('change', () => {
+      if (picker.value === '') return;
+      const picked = existingSources[Number(picker.value)];
+      if (!picked) return;
+      srcInput.value = formatSourceLabel(picked.sourceTitle, picked.dateLabel);
+    });
+  }
+  body.querySelectorAll('[data-modal-jump-view][data-modal-jump-id]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const targetView = btn.dataset.modalJumpView;
+      const targetId = btn.dataset.modalJumpId;
+      closeModal();
+      jumpToCard(targetView, targetId);
+    });
+  });
 }
 
 function getRelatedMediaForCharacter(charItem, rel, s) {
@@ -468,16 +621,15 @@ function renderSourceLinkHtml(item, backView, backId, backLabel, s, prefix = '')
     const term = String(item?.word || item?.chengyu || item?.phrase || '').trim();
     if (term.length >= 2) {
       const mHit = s.mediaNotes.find((m) => (m.focusWords || []).includes(term) || (m.quote && m.quote.includes(term)));
-      if (mHit) target = { view: 'media', id: mHit.id, icon: '▶', title: mHit.sourceTitle, dateLabel: mHit.dateLabel };
+      if (mHit) target = { view: 'media', id: mHit.id, icon: '▶', title: mHit.sourceTitle, dateLabel: normalizeDateWithYear(mHit.dateLabel || '') };
       else {
         const dHit = s.dailyNotes.find((d) => d.quote && d.quote.includes(term));
-        if (dHit) target = { view: 'daily', id: dHit.id, icon: '☀', title: dHit.speaker, dateLabel: dHit.dateLabel };
+        if (dHit) target = { view: 'daily', id: dHit.id, icon: '☀', title: dHit.speaker, dateLabel: normalizeDateWithYear(dHit.dateLabel || '') };
       }
     }
   }
-  const displayLabel = item?.source || (target ? `${target.title}${target.dateLabel ? ` (${target.dateLabel})` : ''}` : '');
-  if (!displayLabel) return '';
   if (target) {
+    const displayLabel = formatSourceLabel(target.title, target.dateLabel);
     return `
       <button type="button" class="source-link-btn"
         data-jump-view="${target.view}" data-jump-id="${escapeHtml(target.id)}"
@@ -489,7 +641,9 @@ function renderSourceLinkHtml(item, backView, backId, backLabel, s, prefix = '')
       </button>
     `;
   }
-  return `<span class="meta-text">${prefix ? escapeHtml(prefix) : ''}${escapeHtml(displayLabel)}</span>`;
+  const rawSrc = String(item?.source || '').trim();
+  if (!rawSrc || isShorthandYtSource(rawSrc)) return '';
+  return `<span class="meta-text">${prefix ? escapeHtml(prefix) : ''}${escapeHtml(normalizeDateWithYear(rawSrc))}</span>`;
 }
 
 function jumpToCard(targetView, targetId, backInfo = null) {
@@ -573,7 +727,7 @@ function renderInputView(root) {
     <div class="page-header">
       <div>
         <h1 class="page-title">✦ Input &amp; Organize</h1>
-        <p class="page-subtitle">Paste raw Chinese notes from YouTube, 小红书 (RedNote), articles, Obsidian tables, or family quotes—auto-sorted with <code>[c]</code> / <code>[r]</code> / <code>[n]</code> tags and duplicate protection.</p>
+        <p class="page-subtitle">Paste raw Chinese notes from YouTube, 小红书 (RedNote), articles, Obsidian tables, or family quotes—auto-sorted with duplicate protection.</p>
       </div>
     </div>
 
@@ -587,20 +741,19 @@ function renderInputView(root) {
           </select>
         </div>
         <textarea class="textarea" id="inp-raw" style="min-height:260px;" placeholder="Examples:
-12/05
+12/05/2026
 陈一枝 - 如何理财
 生搬硬套，纸上谈兵
 所以不难发现生搬硬套的理财建议多少有些纸上谈兵
 
 OR:
-发怵 [c]
-我知道很多人一听“主动”就发怵
+剐蹭 - to scrape / minor fender-bender
 
 OR:
 Mom: 鹰需要一片辽阔的地方来飞">${escapeHtml(ui.inputDraft)}</textarea>
 
         <div class="flex-between" style="margin-top:12px;">
-          <span class="meta-text">Supports <code>[c]</code> 认字 · <code>[r]</code> review · <code>[n]</code> new · Markdown tables</span>
+          <span class="meta-text">Supports words, definitions, quotes &amp; Markdown tables</span>
           <div class="flex-row">
             <button type="button" class="btn btn-secondary btn-sm" id="btn-clear-input">Clear</button>
             <button type="button" class="btn btn-primary" id="btn-analyze-input">✦ Analyze &amp; Sort</button>
@@ -632,7 +785,7 @@ Mom: 鹰需要一片辽阔的地方来飞">${escapeHtml(ui.inputDraft)}</textare
                   </div>`
                 : `<div class="empty-state" style="padding:36px 16px;">
                     Paste any Chinese notes on the left and click <strong>Analyze &amp; Sort</strong>.<br/><br/>
-                    • 1-char &amp; <code>[c]</code> entries → <strong>字 汉字 Characters</strong><br/>
+                    • Single characters → <strong>字 汉字 Characters</strong><br/>
                     • 4-char idioms → <strong>❝ 成语 Chengyu</strong><br/>
                     • Words &amp; definitions (e.g. <code>剐蹭 - to scrape</code>) → <strong>▤ Vocabulary</strong><br/>
                     • YouTube / RedNote / Comments → <strong>▶ Notes from Media</strong><br/>
@@ -837,7 +990,6 @@ function renderTriageView(root) {
   const all = getAllReviewableItems();
   const pools = {
     all_new: all.filter((x) => x.item.status === 'new'),
-    char_c: all.filter((x) => x.tag === 'c' && x.item.status !== 'mastered'),
     learning: all.filter((x) => x.item.status === 'learning'),
     mastered: all.filter((x) => x.item.status === 'mastered'),
   };
@@ -849,15 +1001,14 @@ function renderTriageView(root) {
     <div class="page-header">
       <div>
         <h1 class="page-title">◎ To Be Learned</h1>
-        <p class="page-subtitle">Sort through your Chinese characters, vocab, 成语, and 口语 one by one into <strong>To Learn</strong> or <strong>Acquired</strong>.</p>
+        <p class="page-subtitle">Sort through your Chinese characters, vocab, 成语, and 口语 one by one into <strong>Learning</strong> or <strong>Mastered</strong>.</p>
       </div>
     </div>
 
     <div class="filter-bar">
-      <button class="filter-chip ${ui.triagePool === 'all_new' ? 'active' : ''}" data-pool="all_new">Unsorted (${pools.all_new.length})</button>
-      <button class="filter-chip ${ui.triagePool === 'char_c' ? 'active' : ''}" data-pool="char_c">[c] 认字 Character Recognition (${pools.char_c.length})</button>
-      <button class="filter-chip ${ui.triagePool === 'learning' ? 'active' : ''}" data-pool="learning">◎ To Be Learned (${pools.learning.length})</button>
-      <button class="filter-chip ${ui.triagePool === 'mastered' ? 'active' : ''}" data-pool="mastered">✓ Acquired (${pools.mastered.length})</button>
+      <button class="filter-chip ${ui.triagePool === 'all_new' ? 'active' : ''}" data-pool="all_new">○ New (${pools.all_new.length})</button>
+      <button class="filter-chip ${ui.triagePool === 'learning' ? 'active' : ''}" data-pool="learning">◎ Learning (${pools.learning.length})</button>
+      <button class="filter-chip ${ui.triagePool === 'mastered' ? 'active' : ''}" data-pool="mastered">✓ Mastered (${pools.mastered.length})</button>
     </div>
 
     ${
@@ -868,7 +1019,6 @@ function renderTriageView(root) {
             <div class="flashcard">
               <div class="flex-row">
                 <span class="badge badge-muted">${cur.label}</span>
-                ${TAG_META[cur.tag] ? `<span class="badge ${TAG_META[cur.tag].cls}">${TAG_META[cur.tag].short}</span>` : ''}
                 <span class="meta-text">${ui.triageIdx + 1} / ${list.length}</span>
               </div>
               <div class="${cur.kind === 'character' ? 'flashcard-hanzi' : 'flashcard-word'}">${escapeHtml(cur.front)}</div>
@@ -925,13 +1075,8 @@ function renderTriageView(root) {
 // ============================================================================
 function renderCharactersView(root) {
   const s = getState();
-  const list = s.characters.filter((c) => {
-    if (ui.charFilter === 'c') return c.tag === 'c';
-    if (ui.charFilter === 'new') return c.status === 'new';
-    if (ui.charFilter === 'learning') return c.status === 'learning';
-    if (ui.charFilter === 'mastered') return c.status === 'mastered';
-    return true;
-  });
+  if (!['all', 'new', 'learning', 'mastered'].includes(ui.charFilter)) ui.charFilter = 'all';
+  const list = s.characters.filter((c) => ui.charFilter === 'all' || c.status === ui.charFilter);
 
   root.innerHTML = `
     <div class="page-header">
@@ -954,8 +1099,7 @@ function renderCharactersView(root) {
 
     <div class="filter-bar">
       <button class="filter-chip ${ui.charFilter === 'all' ? 'active' : ''}" data-cf="all">All (${s.characters.length})</button>
-      <button class="filter-chip ${ui.charFilter === 'c' ? 'active' : ''}" data-cf="c">[c] Know Spoken · Learn 字 (${s.characters.filter((x) => x.tag === 'c').length})</button>
-      <button class="filter-chip ${ui.charFilter === 'new' ? 'active' : ''}" data-cf="new">○ Unsorted (${s.characters.filter((x) => x.status === 'new').length})</button>
+      <button class="filter-chip ${ui.charFilter === 'new' ? 'active' : ''}" data-cf="new">○ New (${s.characters.filter((x) => x.status === 'new').length})</button>
       <button class="filter-chip ${ui.charFilter === 'learning' ? 'active' : ''}" data-cf="learning">◎ Learning (${s.characters.filter((x) => x.status === 'learning').length})</button>
       <button class="filter-chip ${ui.charFilter === 'mastered' ? 'active' : ''}" data-cf="mastered">✓ Mastered (${s.characters.filter((x) => x.status === 'mastered').length})</button>
     </div>
@@ -968,7 +1112,8 @@ function renderCharactersView(root) {
             ${list.map((c) => {
               const rel = getRelatedForCharacter(c, s);
               const linkedMedia = getRelatedMediaForCharacter(c, rel, s);
-              const directSourceTarget = findSourceTarget(c, s);
+              const rawSrc = String(c.source || '').trim();
+              const showPlainSource = !linkedMedia.length && rawSrc && !isShorthandYtSource(rawSrc);
               const cardKey = `characters:${c.id}`;
               const isHighlighted = ui.highlightedCardKey === cardKey;
               return `
@@ -982,7 +1127,6 @@ function renderCharactersView(root) {
                     </div>
                   </div>
                   <div class="flex-row">
-                    ${TAG_META[c.tag] ? `<span class="badge ${TAG_META[c.tag].cls}">${TAG_META[c.tag].short}</span>` : ''}
                     <button type="button" class="badge ${c.status === 'mastered' ? 'badge-jade' : 'badge-muted'}" style="border:none;cursor:pointer;" data-toggle-char="${c.id}">
                       ${c.status === 'mastered' ? '✓ Mastered' : c.status === 'learning' ? '◎ Learning' : '○ New'}
                     </button>
@@ -1029,14 +1173,13 @@ function renderCharactersView(root) {
                               data-back-view="characters" data-back-id="${escapeHtml(c.id)}" data-back-label="字 ${escapeHtml(c.character)}"
                               title="${escapeHtml(lm.quote)}">
                               <span>${lm.icon}</span>
-                              <span>${escapeHtml(lm.title)}${lm.dateLabel ? ` (${escapeHtml(lm.dateLabel)})` : ''}</span>
+                              <span>${escapeHtml(formatSourceLabel(lm.title, lm.dateLabel))}</span>
                               <span style="opacity:0.7;">↗</span>
                             </button>
                           `).join('')}
                         </div>`
-                      : ''
+                      : (showPlainSource ? `<div class="meta-text">Source: ${escapeHtml(normalizeDateWithYear(rawSrc))}</div>` : '')
                   }
-                  ${c.source && !directSourceTarget ? `<div class="meta-text">Source: ${escapeHtml(c.source)}</div>` : ''}
                   <div class="flex-between" style="margin-top:auto;padding-top:6px;border-top:1px solid var(--border-light);">
                     <button type="button" class="audio-btn" data-speak="${escapeHtml(c.word || c.character)}">🔊 读音</button>
                     <div class="flex-row">
@@ -1059,7 +1202,7 @@ function renderCharactersView(root) {
   root.querySelectorAll('[data-toggle-char]').forEach((b) => b.addEventListener('click', () => {
     const c = s.characters.find((x) => x.id === b.dataset.toggleChar);
     if (!c) return;
-    const next = c.status === 'new' ? 'learning' : c.status === 'learning' ? 'mastered' : 'learning';
+    const next = c.status === 'new' ? 'learning' : c.status === 'learning' ? 'mastered' : 'new';
     updateCharacter(c.id, { status: next });
     render();
   }));
@@ -1079,17 +1222,14 @@ function renderCharactersView(root) {
 // ============================================================================
 function renderVocabView(root) {
   const s = getState();
-  const list = s.vocab.filter((v) => {
-    if (['c', 'r', 'n'].includes(ui.vocabFilter)) return v.tag === ui.vocabFilter;
-    if (['new', 'learning', 'mastered'].includes(ui.vocabFilter)) return v.status === ui.vocabFilter;
-    return true;
-  });
+  if (!['all', 'new', 'learning', 'mastered'].includes(ui.vocabFilter)) ui.vocabFilter = 'all';
+  const list = s.vocab.filter((v) => ui.vocabFilter === 'all' || v.status === ui.vocabFilter);
 
   root.innerHTML = `
     <div class="page-header">
       <div>
         <h1 class="page-title">▤ Vocabulary 词汇</h1>
-        <p class="page-subtitle">Your Chinese vocabulary deck with tone-colored Pinyin, context quotes, and <code>[c]</code> / <code>[r]</code> / <code>[n]</code> tags.</p>
+        <p class="page-subtitle">Your Chinese vocabulary deck with tone-colored Pinyin, context quotes, and linked 汉字 Characters.</p>
       </div>
       <button type="button" class="btn btn-primary btn-sm" id="btn-add-vocab">+ Add Word</button>
     </div>
@@ -1098,9 +1238,7 @@ function renderVocabView(root) {
 
     <div class="filter-bar">
       <button class="filter-chip ${ui.vocabFilter === 'all' ? 'active' : ''}" data-vf="all">All (${s.vocab.length})</button>
-      <button class="filter-chip ${ui.vocabFilter === 'c' ? 'active' : ''}" data-vf="c">[c] 认字 (${s.vocab.filter((x) => x.tag === 'c').length})</button>
-      <button class="filter-chip ${ui.vocabFilter === 'r' ? 'active' : ''}" data-vf="r">[r] Review (${s.vocab.filter((x) => x.tag === 'r').length})</button>
-      <button class="filter-chip ${ui.vocabFilter === 'n' ? 'active' : ''}" data-vf="n">[n] New (${s.vocab.filter((x) => x.tag === 'n').length})</button>
+      <button class="filter-chip ${ui.vocabFilter === 'new' ? 'active' : ''}" data-vf="new">○ New (${s.vocab.filter((x) => x.status === 'new').length})</button>
       <button class="filter-chip ${ui.vocabFilter === 'learning' ? 'active' : ''}" data-vf="learning">◎ Learning (${s.vocab.filter((x) => x.status === 'learning').length})</button>
       <button class="filter-chip ${ui.vocabFilter === 'mastered' ? 'active' : ''}" data-vf="mastered">✓ Mastered (${s.vocab.filter((x) => x.status === 'mastered').length})</button>
     </div>
@@ -1122,7 +1260,6 @@ function renderVocabView(root) {
                     ${v.pinyin ? renderColoredPinyin(v.pinyin) : ''}
                   </div>
                   <div class="flex-row">
-                    ${TAG_META[v.tag] ? `<span class="badge ${TAG_META[v.tag].cls}">${TAG_META[v.tag].short}</span>` : ''}
                     <button type="button" class="badge ${v.status === 'mastered' ? 'badge-jade' : 'badge-muted'}" style="border:none;cursor:pointer;" data-toggle-vocab="${v.id}">
                       ${v.status === 'mastered' ? '✓ Mastered' : v.status === 'learning' ? '◎ Learning' : '○ New'}
                     </button>
@@ -1171,7 +1308,7 @@ function renderVocabView(root) {
   root.querySelectorAll('[data-toggle-vocab]').forEach((b) => b.addEventListener('click', () => {
     const v = s.vocab.find((x) => x.id === b.dataset.toggleVocab);
     if (!v) return;
-    updateVocab(v.id, { status: v.status === 'new' ? 'learning' : v.status === 'learning' ? 'mastered' : 'learning' });
+    updateVocab(v.id, { status: v.status === 'new' ? 'learning' : v.status === 'learning' ? 'mastered' : 'new' });
     render();
   }));
   root.querySelectorAll('[data-edit-vocab]').forEach((b) => b.addEventListener('click', () => {
@@ -1267,7 +1404,7 @@ function renderChengyuView(root) {
   root.querySelectorAll('[data-toggle-cy]').forEach((b) => b.addEventListener('click', () => {
     const c = s.chengyu.find((x) => x.id === b.dataset.toggleCy);
     if (!c) return;
-    updateChengyu(c.id, { status: c.status === 'new' ? 'learning' : c.status === 'learning' ? 'mastered' : 'learning' });
+    updateChengyu(c.id, { status: c.status === 'new' ? 'learning' : c.status === 'learning' ? 'mastered' : 'new' });
     render();
   }));
   root.querySelectorAll('[data-edit-cy]').forEach((b) => b.addEventListener('click', () => {
@@ -1286,7 +1423,8 @@ function renderChengyuView(root) {
 // ============================================================================
 function renderColloquialView(root) {
   const s = getState();
-  const list = s.colloquial.filter((c) => ui.colloqFilter === 'all' || c.category === ui.colloqFilter || c.status === ui.colloqFilter);
+  if (!['all', 'new', 'learning', 'mastered'].includes(ui.colloqFilter)) ui.colloqFilter = 'all';
+  const list = s.colloquial.filter((c) => ui.colloqFilter === 'all' || c.status === ui.colloqFilter);
 
   root.innerHTML = `
     <div class="page-header">
@@ -1301,43 +1439,66 @@ function renderColloquialView(root) {
 
     <div class="filter-bar">
       <button class="filter-chip ${ui.colloqFilter === 'all' ? 'active' : ''}" data-colf="all">All (${s.colloquial.length})</button>
-      ${COLLOQ_CATEGORIES.map((cat) => `<button class="filter-chip ${ui.colloqFilter === cat ? 'active' : ''}" data-colf="${escapeHtml(cat)}">${escapeHtml(cat)} (${s.colloquial.filter((x) => x.category === cat).length})</button>`).join('')}
+      <button class="filter-chip ${ui.colloqFilter === 'new' ? 'active' : ''}" data-colf="new">○ New (${s.colloquial.filter((x) => x.status === 'new').length})</button>
+      <button class="filter-chip ${ui.colloqFilter === 'learning' ? 'active' : ''}" data-colf="learning">◎ Learning (${s.colloquial.filter((x) => x.status === 'learning').length})</button>
+      <button class="filter-chip ${ui.colloqFilter === 'mastered' ? 'active' : ''}" data-colf="mastered">✓ Mastered (${s.colloquial.filter((x) => x.status === 'mastered').length})</button>
     </div>
 
-    <div class="grid-2">
-      ${list.map((c) => {
-        const cardKey = `colloquial:${c.id}`;
-        const isHighlighted = ui.highlightedCardKey === cardKey;
-        return `
-        <div class="card card-hover ${isHighlighted ? 'card-jump-highlight' : ''}" data-card-key="${escapeHtml(cardKey)}" data-card-label="⚡ ${escapeHtml(c.phrase)}">
-          <div class="flex-between">
-            <div class="flex-row">
-              <span style="font-family:var(--font-hanzi);font-size:21px;font-weight:700;">${escapeHtml(c.phrase)}</span>
-              ${c.pinyin ? renderColoredPinyin(c.pinyin) : ''}
-            </div>
-            <div class="flex-row">
-              <span class="badge badge-c">${escapeHtml(c.category)}</span>
-              <button type="button" class="badge ${c.status === 'mastered' ? 'badge-jade' : 'badge-muted'}" style="border:none;cursor:pointer;" data-toggle-col="${c.id}">
-                ${c.status === 'mastered' ? '✓ Mastered' : c.status === 'learning' ? '◎ Learning' : '○ New'}
-              </button>
-            </div>
+    ${
+      !list.length
+        ? `<div class="empty-state">No colloquial expressions in this filter yet.</div>`
+        : `
+          <div class="grid-2">
+            ${list.map((c) => {
+              const relChars = getRelatedCharsForText(c.phrase, s);
+              const cardKey = `colloquial:${c.id}`;
+              const isHighlighted = ui.highlightedCardKey === cardKey;
+              return `
+              <div class="card card-hover ${isHighlighted ? 'card-jump-highlight' : ''}" data-card-key="${escapeHtml(cardKey)}" data-card-label="⚡ ${escapeHtml(c.phrase)}">
+                <div class="flex-between">
+                  <div class="flex-row">
+                    <span style="font-family:var(--font-hanzi);font-size:21px;font-weight:700;">${escapeHtml(c.phrase)}</span>
+                    ${c.pinyin ? renderColoredPinyin(c.pinyin) : ''}
+                  </div>
+                  <div class="flex-row">
+                    <button type="button" class="badge ${c.status === 'mastered' ? 'badge-jade' : 'badge-muted'}" style="border:none;cursor:pointer;" data-toggle-col="${c.id}">
+                      ${c.status === 'mastered' ? '✓ Mastered' : c.status === 'learning' ? '◎ Learning' : '○ New'}
+                    </button>
+                  </div>
+                </div>
+                ${c.meaning ? `<div style="margin-top:6px;font-size:14.5px;font-weight:500;">${escapeHtml(c.meaning)}</div>` : ''}
+                ${c.example ? `<div class="quote-box">${escapeHtml(c.example)}</div>` : ''}
+                ${
+                  relChars.length
+                    ? `<div class="cross-links-row">
+                        <span class="cross-links-label">汉字 Characters:</span>
+                        ${relChars.map((ch) => `
+                          <button type="button" class="cross-link-pill cross-link-char"
+                            data-jump-view="characters" data-jump-id="${escapeHtml(ch.id)}"
+                            data-back-view="colloquial" data-back-id="${escapeHtml(c.id)}" data-back-label="⚡ ${escapeHtml(c.phrase)}"
+                            title="Jump to 汉字 Character: ${escapeHtml(ch.character)}">
+                            字 ${escapeHtml(ch.character)}${ch.pinyin ? ` <span class="cross-link-sub">${escapeHtml(ch.pinyin)}</span>` : ''}
+                          </button>
+                        `).join('')}
+                      </div>`
+                    : ''
+                }
+                <div class="flex-between" style="margin-top:8px;">
+                  <div class="flex-row">
+                    <button type="button" class="audio-btn" data-speak="${escapeHtml(c.phrase)}">🔊 Speak</button>
+                    ${renderSourceLinkHtml(c, 'colloquial', c.id, `⚡ ${c.phrase}`, s)}
+                  </div>
+                  <div class="flex-row">
+                    <button type="button" class="btn btn-ghost btn-xs" data-edit-col="${c.id}">Edit</button>
+                    <button type="button" class="btn btn-danger-ghost btn-xs" data-del-col="${c.id}">Delete</button>
+                  </div>
+                </div>
+              </div>
+              `;
+            }).join('')}
           </div>
-          ${c.meaning ? `<div style="margin-top:6px;font-size:14.5px;font-weight:500;">${escapeHtml(c.meaning)}</div>` : ''}
-          ${c.example ? `<div class="quote-box">${escapeHtml(c.example)}</div>` : ''}
-          <div class="flex-between" style="margin-top:8px;">
-            <div class="flex-row">
-              <button type="button" class="audio-btn" data-speak="${escapeHtml(c.phrase)}">🔊 Speak</button>
-              ${renderSourceLinkHtml(c, 'colloquial', c.id, `⚡ ${c.phrase}`, s)}
-            </div>
-            <div class="flex-row">
-              <button type="button" class="btn btn-ghost btn-xs" data-edit-col="${c.id}">Edit</button>
-              <button type="button" class="btn btn-danger-ghost btn-xs" data-del-col="${c.id}">Delete</button>
-            </div>
-          </div>
-        </div>
-        `;
-      }).join('')}
-    </div>
+        `
+    }
   `;
 
   wireAudioButtons(root);
@@ -1347,7 +1508,7 @@ function renderColloquialView(root) {
   root.querySelectorAll('[data-toggle-col]').forEach((b) => b.addEventListener('click', () => {
     const c = s.colloquial.find((x) => x.id === b.dataset.toggleCol);
     if (!c) return;
-    updateColloquial(c.id, { status: c.status === 'new' ? 'learning' : c.status === 'learning' ? 'mastered' : 'learning' });
+    updateColloquial(c.id, { status: c.status === 'new' ? 'learning' : c.status === 'learning' ? 'mastered' : 'new' });
     render();
   }));
   root.querySelectorAll('[data-edit-col]').forEach((b) => b.addEventListener('click', () => {
@@ -1665,11 +1826,10 @@ function buildPracticeQueue() {
   if (ui.practiceDeck === 'due') {
     items = all.filter((x) => isDueForReview(x.item));
     if (!items.length) {
-      ui.practiceDeck = 'char_c';
-      items = all.filter((x) => x.tag === 'c');
+      ui.practiceDeck = 'characters';
+      items = all.filter((x) => x.kind === 'character');
     }
   }
-  else if (ui.practiceDeck === 'char_c') items = all.filter((x) => x.tag === 'c');
   else if (ui.practiceDeck === 'characters') items = all.filter((x) => x.kind === 'character');
   else if (ui.practiceDeck === 'vocab') items = all.filter((x) => x.kind === 'vocab');
   else if (ui.practiceDeck === 'chengyu') items = all.filter((x) => x.kind === 'chengyu');
@@ -1697,7 +1857,7 @@ function renderPracticeView(root) {
     <div class="page-header">
       <div>
         <h1 class="page-title">◧ Flashcards &amp; Character Quiz</h1>
-        <p class="page-subtitle">Practice reading <strong>汉字</strong> aloud (especially your <code>[c]</code> recognition cards!), drill <strong>成语</strong>, and review with SRS.</p>
+        <p class="page-subtitle">Practice reading <strong>汉字</strong> aloud, drill <strong>词汇</strong> &amp; <strong>成语</strong>, and review with spaced repetition.</p>
       </div>
       <div class="flex-row">
         <button class="filter-chip ${ui.practiceMode === 'flashcard' ? 'active' : ''}" data-pmode="flashcard">Flashcards</button>
@@ -1707,8 +1867,7 @@ function renderPracticeView(root) {
 
     <div class="filter-bar">
       <button class="filter-chip ${ui.practiceDeck === 'due' ? 'active' : ''}" data-pdeck="due">◷ Due (${all.filter((x) => isDueForReview(x.item)).length})</button>
-      <button class="filter-chip ${ui.practiceDeck === 'char_c' ? 'active' : ''}" data-pdeck="char_c">[c] 认字 Recognition (${all.filter((x) => x.tag === 'c').length})</button>
-      <button class="filter-chip ${ui.practiceDeck === 'characters' ? 'active' : ''}" data-pdeck="characters">字 All 汉字 (${all.filter((x) => x.kind === 'character').length})</button>
+      <button class="filter-chip ${ui.practiceDeck === 'characters' ? 'active' : ''}" data-pdeck="characters">字 汉字 (${all.filter((x) => x.kind === 'character').length})</button>
       <button class="filter-chip ${ui.practiceDeck === 'vocab' ? 'active' : ''}" data-pdeck="vocab">▤ 词汇 Vocab (${all.filter((x) => x.kind === 'vocab').length})</button>
       <button class="filter-chip ${ui.practiceDeck === 'chengyu' ? 'active' : ''}" data-pdeck="chengyu">❝ 成语 (${all.filter((x) => x.kind === 'chengyu').length})</button>
       <button class="filter-chip ${ui.practiceDeck === 'colloquial' ? 'active' : ''}" data-pdeck="colloquial">⚡ 口语 (${all.filter((x) => x.kind === 'colloquial').length})</button>
@@ -1723,7 +1882,6 @@ function renderPracticeView(root) {
             <div class="flashcard">
               <div class="flex-row">
                 <span class="badge badge-muted">${cur.label}</span>
-                ${TAG_META[cur.tag] ? `<span class="badge ${TAG_META[cur.tag].cls}">${TAG_META[cur.tag].short}</span>` : ''}
                 <span class="meta-text">Card ${ui.practiceIdx + 1} of ${ui.practiceQueue.length}</span>
               </div>
               <div class="${cur.kind === 'character' ? 'flashcard-hanzi' : 'flashcard-word'}">${escapeHtml(cur.front)}</div>
@@ -1855,9 +2013,22 @@ function renderQuizCardHtml(cur, all) {
 // ============================================================================
 // Quick Add / Edit Modals
 // ============================================================================
+function statusSelectHtml(currentStatus = 'new') {
+  return `
+    <select class="select" id="f-status">
+      <option value="new" ${currentStatus === 'new' ? 'selected' : ''}>○ New</option>
+      <option value="learning" ${currentStatus === 'learning' ? 'selected' : ''}>◎ Learning</option>
+      <option value="mastered" ${currentStatus === 'mastered' ? 'selected' : ''}>✓ Mastered</option>
+    </select>
+  `;
+}
+
 function openQuickAddModal(kind, existing = null, prefill = null) {
   const isEdit = Boolean(existing);
+  const curStoreState = getState();
+
   if (kind === 'character') {
+    const mediaSec = renderModalLinkedMediaSection('character', existing, curStoreState);
     openModal(isEdit ? `Edit 汉字: ${existing.character}` : 'Add 汉字 Character', `
       <form id="q-form">
         <div class="grid-2">
@@ -1871,27 +2042,23 @@ function openQuickAddModal(kind, existing = null, prefill = null) {
         </div>
         <div class="grid-2">
           <div class="form-group"><label class="form-label">Meaning</label><input class="input" id="f-meaning" value="${escapeHtml(existing?.meaning || '')}" /></div>
-          <div class="form-group"><label class="form-label">Tag</label>
-            <select class="select" id="f-tag">
-              <option value="c" ${(existing?.tag || 'c') === 'c' ? 'selected' : ''}>[c] Know Spoken · Learn 字</option>
-              <option value="r" ${existing?.tag === 'r' ? 'selected' : ''}>[r] Review</option>
-              <option value="n" ${existing?.tag === 'n' ? 'selected' : ''}>[n] New</option>
-            </select>
-          </div>
+          <div class="form-group"><label class="form-label">Status</label>${statusSelectHtml(existing?.status || 'new')}</div>
         </div>
-        <div class="form-group"><label class="form-label">Source</label><input class="input" id="f-source" value="${escapeHtml(existing?.source || '')}" placeholder="e.g. Yt 12/05, Rednote" /></div>
+        ${mediaSec.html}
         <button type="submit" class="btn btn-primary">${isEdit ? 'Save Changes' : 'Add Character'}</button>
       </form>
     `, (body) => {
+      wireModalLinkedMedia(body, mediaSec.existingSources);
       body.querySelector('#q-form').addEventListener('submit', (e) => {
         e.preventDefault();
+        const rawSrc = body.querySelector('#f-source').value.trim();
         const payload = {
           character: body.querySelector('#f-char').value.trim(),
           word: body.querySelector('#f-word').value.trim(),
           pinyin: body.querySelector('#f-pinyin').value.trim(),
           meaning: body.querySelector('#f-meaning').value.trim(),
-          tag: body.querySelector('#f-tag').value,
-          source: body.querySelector('#f-source').value.trim(),
+          status: body.querySelector('#f-status').value,
+          source: isShorthandYtSource(rawSrc) ? '' : normalizeDateWithYear(rawSrc),
         };
         if (isEdit) updateCharacter(existing.id, payload);
         else upsertCharacter(payload);
@@ -1904,17 +2071,12 @@ function openQuickAddModal(kind, existing = null, prefill = null) {
   }
 
   if (kind === 'vocab') {
+    const mediaSec = renderModalLinkedMediaSection('vocab', existing, curStoreState);
     openModal(isEdit ? `Edit Word: ${existing.word}` : 'Add Vocabulary Word', `
       <form id="q-form">
         <div class="grid-2">
           <div class="form-group"><label class="form-label">Chinese Word *</label><input class="input" id="f-word" value="${escapeHtml(existing?.word || '')}" required /></div>
-          <div class="form-group"><label class="form-label">Tag</label>
-            <select class="select" id="f-tag">
-              <option value="n" ${(existing?.tag || 'n') === 'n' ? 'selected' : ''}>[n] New</option>
-              <option value="c" ${existing?.tag === 'c' ? 'selected' : ''}>[c] Know Spoken · Learn 字</option>
-              <option value="r" ${existing?.tag === 'r' ? 'selected' : ''}>[r] Review</option>
-            </select>
-          </div>
+          <div class="form-group"><label class="form-label">Status</label>${statusSelectHtml(existing?.status || 'new')}</div>
         </div>
         <div class="form-group">
           <label class="form-label">Pinyin</label>
@@ -1923,19 +2085,21 @@ function openQuickAddModal(kind, existing = null, prefill = null) {
         </div>
         <div class="form-group"><label class="form-label">English Meaning</label><input class="input" id="f-meaning" value="${escapeHtml(existing?.meaning || '')}" /></div>
         <div class="form-group"><label class="form-label">Example Sentence</label><textarea class="textarea" id="f-ex" style="min-height:70px;">${escapeHtml(existing?.example || '')}</textarea></div>
-        <div class="form-group"><label class="form-label">Source</label><input class="input" id="f-source" value="${escapeHtml(existing?.source || '')}" /></div>
+        ${mediaSec.html}
         <button type="submit" class="btn btn-primary">${isEdit ? 'Save Changes' : 'Add Word'}</button>
       </form>
     `, (body) => {
+      wireModalLinkedMedia(body, mediaSec.existingSources);
       body.querySelector('#q-form').addEventListener('submit', (e) => {
         e.preventDefault();
+        const rawSrc = body.querySelector('#f-source').value.trim();
         const payload = {
           word: body.querySelector('#f-word').value.trim(),
-          tag: body.querySelector('#f-tag').value,
+          status: body.querySelector('#f-status').value,
           pinyin: body.querySelector('#f-pinyin').value.trim(),
           meaning: body.querySelector('#f-meaning').value.trim(),
           example: body.querySelector('#f-ex').value.trim(),
-          source: body.querySelector('#f-source').value.trim(),
+          source: isShorthandYtSource(rawSrc) ? '' : normalizeDateWithYear(rawSrc),
         };
         if (isEdit) updateVocab(existing.id, payload);
         else upsertVocab(payload);
@@ -1948,9 +2112,13 @@ function openQuickAddModal(kind, existing = null, prefill = null) {
   }
 
   if (kind === 'chengyu') {
+    const mediaSec = renderModalLinkedMediaSection('chengyu', existing, curStoreState);
     openModal(isEdit ? `Edit 成语: ${existing.chengyu}` : 'Add 成语 Chengyu', `
       <form id="q-form">
-        <div class="form-group"><label class="form-label">成语 *</label><input class="input" id="f-cy" value="${escapeHtml(existing?.chengyu || '')}" required /></div>
+        <div class="grid-2">
+          <div class="form-group"><label class="form-label">成语 *</label><input class="input" id="f-cy" value="${escapeHtml(existing?.chengyu || '')}" required /></div>
+          <div class="form-group"><label class="form-label">Status</label>${statusSelectHtml(existing?.status || 'new')}</div>
+        </div>
         <div class="form-group">
           <label class="form-label">Pinyin</label>
           <input class="input" id="f-pinyin" value="${escapeHtml(existing?.pinyin || '')}" />
@@ -1959,19 +2127,22 @@ function openQuickAddModal(kind, existing = null, prefill = null) {
         <div class="form-group"><label class="form-label">Meaning</label><input class="input" id="f-meaning" value="${escapeHtml(existing?.meaning || '')}" /></div>
         <div class="form-group"><label class="form-label">Literal Breakdown / Spanish Parallel</label><input class="input" id="f-lit" value="${escapeHtml(existing?.literalNote || '')}" placeholder="e.g. tener mucho mundo" /></div>
         <div class="form-group"><label class="form-label">Example in Context</label><textarea class="textarea" id="f-ex" style="min-height:70px;">${escapeHtml(existing?.example || '')}</textarea></div>
-        <div class="form-group"><label class="form-label">Source</label><input class="input" id="f-source" value="${escapeHtml(existing?.source || '')}" /></div>
+        ${mediaSec.html}
         <button type="submit" class="btn btn-primary">${isEdit ? 'Save Changes' : 'Add 成语'}</button>
       </form>
     `, (body) => {
+      wireModalLinkedMedia(body, mediaSec.existingSources);
       body.querySelector('#q-form').addEventListener('submit', (e) => {
         e.preventDefault();
+        const rawSrc = body.querySelector('#f-source').value.trim();
         const payload = {
           chengyu: body.querySelector('#f-cy').value.trim(),
+          status: body.querySelector('#f-status').value,
           pinyin: body.querySelector('#f-pinyin').value.trim(),
           meaning: body.querySelector('#f-meaning').value.trim(),
           literalNote: body.querySelector('#f-lit').value.trim(),
           example: body.querySelector('#f-ex').value.trim(),
-          source: body.querySelector('#f-source').value.trim(),
+          source: isShorthandYtSource(rawSrc) ? '' : normalizeDateWithYear(rawSrc),
         };
         if (isEdit) updateChengyu(existing.id, payload);
         else upsertChengyu(payload);
@@ -1984,15 +2155,12 @@ function openQuickAddModal(kind, existing = null, prefill = null) {
   }
 
   if (kind === 'colloquial') {
+    const mediaSec = renderModalLinkedMediaSection('colloquial', existing, curStoreState);
     openModal(isEdit ? `Edit 口语: ${existing.phrase}` : 'Add Colloquial / Slang (口语)', `
       <form id="q-form">
         <div class="grid-2">
           <div class="form-group"><label class="form-label">Expression *</label><input class="input" id="f-phrase" value="${escapeHtml(existing?.phrase || '')}" required /></div>
-          <div class="form-group"><label class="form-label">Category</label>
-            <select class="select" id="f-cat">
-              ${COLLOQ_CATEGORIES.map((c) => `<option value="${c}" ${existing?.category === c ? 'selected' : ''}>${c}</option>`).join('')}
-            </select>
-          </div>
+          <div class="form-group"><label class="form-label">Status</label>${statusSelectHtml(existing?.status || 'new')}</div>
         </div>
         <div class="form-group">
           <label class="form-label">Pinyin</label>
@@ -2001,19 +2169,21 @@ function openQuickAddModal(kind, existing = null, prefill = null) {
         </div>
         <div class="form-group"><label class="form-label">Meaning / Vibe</label><input class="input" id="f-meaning" value="${escapeHtml(existing?.meaning || '')}" /></div>
         <div class="form-group"><label class="form-label">Example</label><textarea class="textarea" id="f-ex" style="min-height:70px;">${escapeHtml(existing?.example || '')}</textarea></div>
-        <div class="form-group"><label class="form-label">Source</label><input class="input" id="f-source" value="${escapeHtml(existing?.source || '')}" /></div>
+        ${mediaSec.html}
         <button type="submit" class="btn btn-primary">${isEdit ? 'Save Changes' : 'Add 口语'}</button>
       </form>
     `, (body) => {
+      wireModalLinkedMedia(body, mediaSec.existingSources);
       body.querySelector('#q-form').addEventListener('submit', (e) => {
         e.preventDefault();
+        const rawSrc = body.querySelector('#f-source').value.trim();
         const payload = {
           phrase: body.querySelector('#f-phrase').value.trim(),
-          category: body.querySelector('#f-cat').value,
+          status: body.querySelector('#f-status').value,
           pinyin: body.querySelector('#f-pinyin').value.trim(),
           meaning: body.querySelector('#f-meaning').value.trim(),
           example: body.querySelector('#f-ex').value.trim(),
-          source: body.querySelector('#f-source').value.trim(),
+          source: isShorthandYtSource(rawSrc) ? '' : normalizeDateWithYear(rawSrc),
         };
         if (isEdit) updateColloquial(existing.id, payload);
         else upsertColloquial(payload);
@@ -2094,7 +2264,7 @@ function openQuickAddModal(kind, existing = null, prefill = null) {
               ${MEDIA_TYPES.map((t) => `<option value="${t.id}" ${initMediaType === t.id ? 'selected' : ''}>${t.icon} ${t.label}</option>`).join('')}
             </select>
           </div>
-          <div class="form-group"><label class="form-label">Date</label><input class="input" id="f-date" value="${escapeHtml(initDate)}" placeholder="e.g. 12/15" /></div>
+          <div class="form-group"><label class="form-label">Date</label><input class="input" id="f-date" value="${escapeHtml(normalizeDateWithYear(initDate))}" placeholder="e.g. 12/15/2026" /></div>
         </div>
         <div class="form-group"><label class="form-label">Creator / Video / Post Title *</label><input class="input" id="f-src" value="${escapeHtml(initSourceTitle)}" required placeholder="e.g. 陈一枝 - ..., 今日说法《...》" /></div>
         <div class="form-group"><label class="form-label">Chinese Quote *</label><textarea class="textarea" id="f-quote" required style="min-height:84px;">${escapeHtml(existing?.quote || '')}</textarea></div>
@@ -2247,7 +2417,7 @@ function openQuickAddModal(kind, existing = null, prefill = null) {
         addCurrentInput();
 
         const mediaType = body.querySelector('#f-mtype').value;
-        const dateLabel = body.querySelector('#f-date').value.trim();
+        const dateLabel = normalizeDateWithYear(body.querySelector('#f-date').value.trim());
         const sourceTitle = body.querySelector('#f-src').value.trim();
         const quote = body.querySelector('#f-quote').value.trim();
         const extraNotes = body.querySelector('#f-notes').value.trim();
@@ -2333,7 +2503,7 @@ function openQuickAddModal(kind, existing = null, prefill = null) {
       <form id="q-form">
         <div class="grid-2">
           <div class="form-group"><label class="form-label">Speaker</label><input class="input" id="f-speaker" value="Mom" placeholder="Mom, Dad, Friend, Daily..." /></div>
-          <div class="form-group"><label class="form-label">Date</label><input class="input" id="f-date" placeholder="e.g. 12/12" /></div>
+          <div class="form-group"><label class="form-label">Date</label><input class="input" id="f-date" placeholder="e.g. 12/15/2026" /></div>
         </div>
         <div class="form-group"><label class="form-label">Quote *</label><textarea class="textarea" id="f-quote" required></textarea></div>
         <div class="form-group"><label class="form-label">Notes</label><input class="input" id="f-notes" /></div>
