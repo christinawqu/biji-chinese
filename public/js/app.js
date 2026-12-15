@@ -387,9 +387,96 @@ function findSourceTarget(item, s) {
   return null;
 }
 
+function getRelatedMediaForCharacter(charItem, rel, s) {
+  const results = [];
+  const seen = new Set();
+
+  const addMedia = (m) => {
+    if (!m) return;
+    const key = `media:${m.id}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    results.push({
+      view: 'media',
+      id: m.id,
+      icon: '▶',
+      title: m.sourceTitle || 'Chinese Note',
+      dateLabel: m.dateLabel || '',
+      quote: m.quote || '',
+    });
+  };
+
+  const addDaily = (d) => {
+    if (!d) return;
+    const key = `daily:${d.id}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    results.push({
+      view: 'daily',
+      id: d.id,
+      icon: '☀',
+      title: d.speaker || 'Daily',
+      dateLabel: d.dateLabel || '',
+      quote: d.quote || '',
+    });
+  };
+
+  const addTarget = (t) => {
+    if (!t) return;
+    if (t.view === 'media') addMedia(s.mediaNotes.find((m) => m.id === t.id));
+    else if (t.view === 'daily') addDaily(s.dailyNotes.find((d) => d.id === t.id));
+  };
+
+  // 1. Direct match from character's own source / notes
+  addTarget(findSourceTarget(charItem, s));
+
+  // 2. Inherited media quote from linked Vocabulary & Chengyu (e.g. 酬 ← 薪酬 ← media quote)
+  for (const v of (rel?.vocab || [])) {
+    addTarget(findSourceTarget(v, s));
+    if (v.word && v.word.length >= 2) {
+      s.mediaNotes.forEach((m) => {
+        if ((m.focusWords || []).includes(v.word) || (m.quote && m.quote.includes(v.word))) addMedia(m);
+      });
+    }
+  }
+  for (const cy of (rel?.chengyu || [])) {
+    addTarget(findSourceTarget(cy, s));
+    if (cy.chengyu) {
+      s.mediaNotes.forEach((m) => {
+        if ((m.focusWords || []).includes(cy.chengyu) || (m.quote && m.quote.includes(cy.chengyu))) addMedia(m);
+      });
+    }
+  }
+
+  // 3. Any Media or Daily quote directly containing this character
+  const ch = String(charItem?.character || '').trim();
+  if (ch) {
+    s.mediaNotes.forEach((m) => {
+      if ((m.quote && m.quote.includes(ch)) || (m.focusWords || []).includes(ch)) addMedia(m);
+    });
+    s.dailyNotes.forEach((d) => {
+      if (d.quote && d.quote.includes(ch)) addDaily(d);
+    });
+  }
+
+  return results;
+}
+
 function renderSourceLinkHtml(item, backView, backId, backLabel, s, prefix = '') {
-  if (!item?.source) return '';
-  const target = findSourceTarget(item, s);
+  let target = findSourceTarget(item, s);
+  if (!target) {
+    const term = String(item?.word || item?.chengyu || item?.phrase || '').trim();
+    if (term.length >= 2) {
+      const mHit = s.mediaNotes.find((m) => (m.focusWords || []).includes(term) || (m.quote && m.quote.includes(term)));
+      if (mHit) target = { view: 'media', id: mHit.id, icon: '▶', title: mHit.sourceTitle, dateLabel: mHit.dateLabel };
+      else {
+        const dHit = s.dailyNotes.find((d) => d.quote && d.quote.includes(term));
+        if (dHit) target = { view: 'daily', id: dHit.id, icon: '☀', title: dHit.speaker, dateLabel: dHit.dateLabel };
+      }
+    }
+  }
+  const displayLabel = item?.source || (target ? `${target.title}${target.dateLabel ? ` (${target.dateLabel})` : ''}` : '');
+  if (!displayLabel) return '';
   if (target) {
     return `
       <button type="button" class="source-link-btn"
@@ -397,12 +484,12 @@ function renderSourceLinkHtml(item, backView, backId, backLabel, s, prefix = '')
         data-back-view="${backView}" data-back-id="${escapeHtml(backId)}" data-back-label="${escapeHtml(backLabel)}"
         title="Open in ${target.view === 'daily' ? 'Daily & Family' : 'Notes from Media'}: ${escapeHtml(target.title)}">
         <span>${target.icon}</span>
-        <span>${prefix ? escapeHtml(prefix) : ''}${escapeHtml(item.source)}</span>
+        <span>${prefix ? escapeHtml(prefix) : ''}${escapeHtml(displayLabel)}</span>
         <span style="opacity:0.7;">↗</span>
       </button>
     `;
   }
-  return `<span class="meta-text">${prefix ? escapeHtml(prefix) : ''}${escapeHtml(item.source)}</span>`;
+  return `<span class="meta-text">${prefix ? escapeHtml(prefix) : ''}${escapeHtml(displayLabel)}</span>`;
 }
 
 function jumpToCard(targetView, targetId, backInfo = null) {
@@ -879,8 +966,9 @@ function renderCharactersView(root) {
         : `
           <div class="char-grid">
             ${list.map((c) => {
-              const linkedQuotes = s.mediaNotes.filter((m) => m.quote.includes(c.character)).length;
               const rel = getRelatedForCharacter(c, s);
+              const linkedMedia = getRelatedMediaForCharacter(c, rel, s);
+              const directSourceTarget = findSourceTarget(c, s);
               const cardKey = `characters:${c.id}`;
               const isHighlighted = ui.highlightedCardKey === cardKey;
               return `
@@ -898,7 +986,16 @@ function renderCharactersView(root) {
                     <button type="button" class="badge ${c.status === 'mastered' ? 'badge-jade' : 'badge-muted'}" style="border:none;cursor:pointer;" data-toggle-char="${c.id}">
                       ${c.status === 'mastered' ? '✓ Mastered' : c.status === 'learning' ? '◎ Learning' : '○ New'}
                     </button>
-                    ${linkedQuotes ? `<span class="meta-text">· ${linkedQuotes} quote${linkedQuotes > 1 ? 's' : ''}</span>` : ''}
+                    ${
+                      linkedMedia.length
+                        ? `<button type="button" class="source-link-btn" style="padding:1px 6px;font-size:12px;"
+                            data-jump-view="${linkedMedia[0].view}" data-jump-id="${escapeHtml(linkedMedia[0].id)}"
+                            data-back-view="characters" data-back-id="${escapeHtml(c.id)}" data-back-label="字 ${escapeHtml(c.character)}"
+                            title="Jump to quote: ${escapeHtml(linkedMedia[0].quote.slice(0, 80))}">
+                            ${linkedMedia[0].icon} ${linkedMedia.length} quote${linkedMedia.length > 1 ? 's' : ''} ↗
+                          </button>`
+                        : ''
+                    }
                   </div>
                   ${
                     rel.vocab.length || rel.chengyu.length
@@ -923,7 +1020,23 @@ function renderCharactersView(root) {
                         </div>`
                       : ''
                   }
-                  ${c.source ? `<div>${renderSourceLinkHtml(c, 'characters', c.id, `字 ${c.character}`, s, 'Source: ')}</div>` : ''}
+                  ${
+                    linkedMedia.length
+                      ? `<div class="cross-links-row" style="margin-top:6px;">
+                          ${linkedMedia.slice(0, 2).map((lm) => `
+                            <button type="button" class="source-link-btn"
+                              data-jump-view="${lm.view}" data-jump-id="${escapeHtml(lm.id)}"
+                              data-back-view="characters" data-back-id="${escapeHtml(c.id)}" data-back-label="字 ${escapeHtml(c.character)}"
+                              title="${escapeHtml(lm.quote)}">
+                              <span>${lm.icon}</span>
+                              <span>${escapeHtml(lm.title)}${lm.dateLabel ? ` (${escapeHtml(lm.dateLabel)})` : ''}</span>
+                              <span style="opacity:0.7;">↗</span>
+                            </button>
+                          `).join('')}
+                        </div>`
+                      : ''
+                  }
+                  ${c.source && !directSourceTarget ? `<div class="meta-text">Source: ${escapeHtml(c.source)}</div>` : ''}
                   <div class="flex-between" style="margin-top:auto;padding-top:6px;border-top:1px solid var(--border-light);">
                     <button type="button" class="audio-btn" data-speak="${escapeHtml(c.word || c.character)}">🔊 读音</button>
                     <div class="flex-row">
@@ -1036,7 +1149,7 @@ function renderVocabView(root) {
                   <div class="flex-row">
                     <button type="button" class="audio-btn" data-speak="${escapeHtml(v.word)}">🔊 Word</button>
                     ${v.example ? `<button type="button" class="audio-btn" data-speak="${escapeHtml(v.example)}">🔊 Sentence</button>` : ''}
-                    ${v.source ? renderSourceLinkHtml(v, 'vocab', v.id, `▤ ${v.word}`, s) : ''}
+                    ${renderSourceLinkHtml(v, 'vocab', v.id, `▤ ${v.word}`, s)}
                   </div>
                   <div class="flex-row">
                     <button type="button" class="btn btn-ghost btn-xs" data-edit-vocab="${v.id}">Edit</button>
@@ -1134,7 +1247,7 @@ function renderChengyuView(root) {
           <div class="flex-between" style="margin-top:8px;">
             <div class="flex-row">
               <button type="button" class="audio-btn" data-speak="${escapeHtml(c.chengyu)}">🔊 成语</button>
-              ${c.source ? renderSourceLinkHtml(c, 'chengyu', c.id, `❝ ${c.chengyu}`, s) : ''}
+              ${renderSourceLinkHtml(c, 'chengyu', c.id, `❝ ${c.chengyu}`, s)}
             </div>
             <div class="flex-row">
               <button type="button" class="btn btn-ghost btn-xs" data-edit-cy="${c.id}">Edit</button>
@@ -1214,7 +1327,7 @@ function renderColloquialView(root) {
           <div class="flex-between" style="margin-top:8px;">
             <div class="flex-row">
               <button type="button" class="audio-btn" data-speak="${escapeHtml(c.phrase)}">🔊 Speak</button>
-              ${c.source ? renderSourceLinkHtml(c, 'colloquial', c.id, `⚡ ${c.phrase}`, s) : ''}
+              ${renderSourceLinkHtml(c, 'colloquial', c.id, `⚡ ${c.phrase}`, s)}
             </div>
             <div class="flex-row">
               <button type="button" class="btn btn-ghost btn-xs" data-edit-col="${c.id}">Edit</button>
@@ -1307,13 +1420,29 @@ function renderMediaView(root) {
                   ${g.items.map((m) => {
                     const cardKey = `media:${m.id}`;
                     const isHighlighted = ui.highlightedCardKey === cardKey;
-                    const focusPills = (m.focusWords || []).map((fw) => {
+                    const seenTargets = new Set();
+                    const focusPillsArr = [];
+                    for (const fw of (m.focusWords || [])) {
                       const target = findNotebookTargetForTerm(fw, s);
                       if (target) {
-                        return `<button type="button" class="cross-link-pill ${target.cls}" data-jump-view="${target.view}" data-jump-id="${escapeHtml(target.id)}" data-back-view="media" data-back-id="${escapeHtml(m.id)}" data-back-label="▶ ${escapeHtml(g.sourceTitle.slice(0, 22))}">${target.icon} ${escapeHtml(fw)}</button>`;
+                        const tKey = `${target.view}:${target.id}`;
+                        if (!seenTargets.has(tKey)) {
+                          seenTargets.add(tKey);
+                          focusPillsArr.push(`<button type="button" class="cross-link-pill ${target.cls}" data-jump-view="${target.view}" data-jump-id="${escapeHtml(target.id)}" data-back-view="media" data-back-id="${escapeHtml(m.id)}" data-back-label="▶ ${escapeHtml(g.sourceTitle.slice(0, 22))}">${target.icon} ${escapeHtml(fw)}</button>`);
+                        }
+                      } else {
+                        focusPillsArr.push(`<span class="badge badge-muted">${escapeHtml(fw)}</span>`);
                       }
-                      return `<span class="badge badge-muted">${escapeHtml(fw)}</span>`;
-                    }).join('');
+                      // Also link any saved single 汉字 inside this focus word (e.g. 薪酬 → 字 酬)
+                      for (const ch of getRelatedCharsForText(fw, s)) {
+                        const cKey = `characters:${ch.id}`;
+                        if (!seenTargets.has(cKey)) {
+                          seenTargets.add(cKey);
+                          focusPillsArr.push(`<button type="button" class="cross-link-pill cross-link-char" data-jump-view="characters" data-jump-id="${escapeHtml(ch.id)}" data-back-view="media" data-back-id="${escapeHtml(m.id)}" data-back-label="▶ ${escapeHtml(g.sourceTitle.slice(0, 22))}">字 ${escapeHtml(ch.character)}</button>`);
+                        }
+                      }
+                    }
+                    const focusPills = focusPillsArr.join('');
                     return `
                     <div class="${isHighlighted ? 'card-jump-highlight' : ''}" style="${isHighlighted ? 'padding:8px;border-radius:10px;border:1px solid var(--accent-vermilion);' : ''}" data-card-key="${escapeHtml(cardKey)}" data-card-label="▶ ${escapeHtml(g.sourceTitle.slice(0, 22))}">
                       <div class="quote-box">${highlightChineseQuote(m.quote, s)}</div>
