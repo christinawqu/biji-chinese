@@ -988,6 +988,13 @@ button, input, select, textarea {
 }
 .cross-link-chengyu:hover { background: #fde9c4; }
 
+.cross-link-colloq {
+  background: var(--accent-indigo-soft);
+  color: var(--accent-indigo);
+  border-color: #c5d4ef;
+}
+.cross-link-colloq:hover { background: #dce6f8; }
+
 .cross-link-sub {
   font-family: var(--font-sans);
   font-size: 11px;

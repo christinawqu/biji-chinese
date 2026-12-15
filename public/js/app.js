@@ -335,7 +335,7 @@ function findNotebookTargetForTerm(term, s) {
   const ch = s.characters.find((x) => x.character === t || x.word === t);
   if (ch) return { view: 'characters', id: ch.id, icon: '字', cls: 'cross-link-char', label: ch.character };
   const col = s.colloquial.find((x) => x.phrase === t);
-  if (col) return { view: 'colloquial', id: col.id, icon: '⚡', cls: 'cross-link-vocab', label: col.phrase };
+  if (col) return { view: 'colloquial', id: col.id, icon: '⚡', cls: 'cross-link-colloq', label: col.phrase };
   return null;
 }
 
@@ -2037,10 +2037,19 @@ function openQuickAddModal(kind, existing = null, prefill = null) {
       character: { label: '字 汉字', full: '字 汉字 Characters', cls: 'cross-link-char' },
       vocab: { label: '▤ 词汇', full: '▤ Vocabulary 词汇', cls: 'cross-link-vocab' },
       chengyu: { label: '❝ 成语', full: '❝ 成语 Chengyu', cls: 'cross-link-chengyu' },
+      colloquial: { label: '⚡ 口语', full: '⚡ Colloquial 口语', cls: 'cross-link-colloq' },
+    };
+    const curState = getState();
+    const detectExistingKind = (w) => {
+      if (curState.colloquial.some((x) => x.phrase === w)) return 'colloquial';
+      if (curState.chengyu.some((x) => x.chengyu === w)) return 'chengyu';
+      if (curState.vocab.some((x) => x.word === w)) return 'vocab';
+      if (curState.characters.some((x) => x.character === w || x.word === w)) return 'character';
+      return resolveFocusKind(w, 'auto');
     };
     const initialItems = (existing?.focusWords || []).map((w) => ({
       text: w,
-      kind: resolveFocusKind(w, 'auto'),
+      kind: detectExistingKind(w),
       meaning: '',
     }));
 
@@ -2091,25 +2100,26 @@ function openQuickAddModal(kind, existing = null, prefill = null) {
         <div class="form-group"><label class="form-label">Chinese Quote *</label><textarea class="textarea" id="f-quote" required style="min-height:84px;">${escapeHtml(existing?.quote || '')}</textarea></div>
 
         <div class="focus-composer">
-          <label class="form-label" style="margin-bottom:6px;">Focus Characters / Words / 成语</label>
+          <label class="form-label" style="margin-bottom:6px;">Focus Characters / Words / 成语 / 口语</label>
           <div class="focus-composer-row">
-            <input class="input" id="f-focus-text" placeholder="e.g. 蒸馏, 馏, 画蛇添足" />
+            <input class="input" id="f-focus-text" placeholder="e.g. 蒸馏, 馏, 画蛇添足, 拿捏" />
             <select class="select" id="f-focus-kind">
               <option value="auto">Auto-detect</option>
               <option value="character">字 汉字 Character</option>
               <option value="vocab">▤ Vocabulary 词汇</option>
               <option value="chengyu">❝ 成语 Chengyu</option>
+              <option value="colloquial">⚡ Colloquial 口语</option>
             </select>
             <input class="input" id="f-focus-meaning" placeholder="Meaning (optional)" />
             <button type="button" class="btn btn-secondary btn-sm" id="btn-add-focus-item">+ Add</button>
           </div>
           <div id="focus-live-hint" class="meta-text" style="margin-top:6px;">
-            1 character → <strong>字 汉字 Characters</strong> · 2–3+ char word → <strong>▤ Vocabulary 词汇</strong> · 4-char idiom → <strong>❝ 成语</strong> (click any badge to switch).
+            1 character → <strong>字 汉字</strong> · word → <strong>▤ 词汇</strong> · 4-char idiom → <strong>❝ 成语</strong> · or pick <strong>⚡ 口语</strong> (click any badge to switch).
           </div>
           <div class="focus-chip-list" id="focus-chip-list"></div>
           <label style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:12.5px;cursor:pointer;">
             <input type="checkbox" id="f-focus-autosave" checked />
-            <span>Also save focus items directly into <strong>汉字 Characters / Vocabulary 词汇 / 成语 Chengyu</strong></span>
+            <span>Also save focus items directly into <strong>汉字 Characters / Vocabulary 词汇 / 成语 / 口语</strong></span>
           </label>
         </div>
 
@@ -2179,7 +2189,7 @@ function openQuickAddModal(kind, existing = null, prefill = null) {
         chipList.querySelectorAll('[data-cycle-focus]').forEach((btn) => {
           btn.addEventListener('click', () => {
             const idx = Number(btn.dataset.cycleFocus);
-            const order = ['character', 'vocab', 'chengyu'];
+            const order = ['character', 'vocab', 'chengyu', 'colloquial'];
             const next = order[(order.indexOf(focusItems[idx].kind) + 1) % order.length];
             focusItems[idx].kind = next;
             renderChips();
@@ -2196,7 +2206,7 @@ function openQuickAddModal(kind, existing = null, prefill = null) {
       const updateHint = () => {
         const draft = parseDraftInput();
         if (!draft.length) {
-          liveHint.innerHTML = '1 character → <strong>字 汉字 Characters</strong> · word → <strong>▤ Vocabulary 词汇</strong> · 4-char idiom → <strong>❝ 成语</strong> (click any chip badge to switch).';
+          liveHint.innerHTML = '1 character → <strong>字 汉字</strong> · word → <strong>▤ 词汇</strong> · 4-char idiom → <strong>❝ 成语</strong> · or pick <strong>⚡ 口语</strong> (click any badge to switch).';
           return;
         }
         liveHint.innerHTML = `Ready to file: ${draft.map((d) => `<strong style="font-family:var(--font-hanzi);">${escapeHtml(d.text)}</strong> → <strong>${kindMeta[d.kind].full}</strong>`).join(' · ')}`;
@@ -2276,6 +2286,16 @@ function openQuickAddModal(kind, existing = null, prefill = null) {
                 source: srcLabel,
               });
               filedSummary.push(`${fi.text} → ❝ 成语`);
+            } else if (fi.kind === 'colloquial') {
+              upsertColloquial({
+                phrase: fi.text,
+                pinyin: '',
+                meaning: fi.meaning,
+                category: 'Colloquial',
+                example: quote,
+                source: srcLabel,
+              });
+              filedSummary.push(`${fi.text} → ⚡ 口语`);
             } else {
               upsertVocab({
                 word: fi.text,
