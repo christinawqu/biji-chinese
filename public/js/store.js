@@ -534,6 +534,17 @@ export function upsertDailyNote(data) {
   return { item, merged: false };
 }
 
+export function updateDailyNote(id, patch) {
+  const item = state.dailyNotes.find((d) => d.id === id);
+  if (!item) return null;
+  const cleanPatch = { ...patch };
+  if ('dateLabel' in cleanPatch) cleanPatch.dateLabel = normalizeDateWithYear(cleanPatch.dateLabel || '');
+  Object.assign(item, cleanPatch, { updatedAt: Date.now() });
+  scheduleSave();
+  notify();
+  return item;
+}
+
 export function deleteDailyNote(id) {
   state.dailyNotes = state.dailyNotes.filter((d) => d.id !== id);
   scheduleSave();

@@ -47,6 +47,7 @@ import {
   updateMediaSourceGroup,
   deleteMediaNote,
   upsertDailyNote,
+  updateDailyNote,
   deleteDailyNote,
   saveScratchpadContent,
   flushSaveNow,
@@ -1689,6 +1690,27 @@ function renderMediaView(root) {
 // ============================================================================
 // VIEW 9: Daily & Family (日常 / 家人)
 // ============================================================================
+function parseDailyFocusAndNotes(rawNotes = '') {
+  const txt = String(rawNotes || '').trim();
+  if (!txt) return { focusWords: [], extraNotes: '' };
+  const m = txt.match(/^Focus:\s*([^|]+?)(?:\s*\|\s*(.*))?$/);
+  if (!m) return { focusWords: [], extraNotes: txt };
+  const focusWords = m[1]
+    .split(/[·,，、]+/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+  const extraNotes = (m[2] || '').trim();
+  return { focusWords, extraNotes };
+}
+
+function formatDailyNotes(focusWords = [], extraNotes = '') {
+  const f = (focusWords || []).filter(Boolean);
+  const ex = String(extraNotes || '').trim();
+  if (f.length && ex) return `Focus: ${f.join(' · ')} | ${ex}`;
+  if (f.length) return `Focus: ${f.join(' · ')}`;
+  return ex;
+}
+
 function renderDailyView(root) {
   const s = getState();
   const speakers = Array.from(new Set(s.dailyNotes.map((d) => d.speaker || 'Daily')));
@@ -1718,6 +1740,29 @@ function renderDailyView(root) {
             ${list.map((d) => {
               const cardKey = `daily:${d.id}`;
               const isHighlighted = ui.highlightedCardKey === cardKey;
+              const { focusWords, extraNotes } = parseDailyFocusAndNotes(d.notes);
+              const seenTargets = new Set();
+              const focusPillsArr = [];
+              for (const fw of focusWords) {
+                const target = findNotebookTargetForTerm(fw, s);
+                if (target) {
+                  const tKey = `${target.view}:${target.id}`;
+                  if (!seenTargets.has(tKey)) {
+                    seenTargets.add(tKey);
+                    focusPillsArr.push(`<button type="button" class="cross-link-pill ${target.cls}" data-jump-view="${target.view}" data-jump-id="${escapeHtml(target.id)}" data-back-view="daily" data-back-id="${escapeHtml(d.id)}" data-back-label="☀ ${escapeHtml(d.speaker)}">${target.icon} ${escapeHtml(fw)}</button>`);
+                  }
+                } else {
+                  focusPillsArr.push(`<span class="badge badge-muted">${escapeHtml(fw)}</span>`);
+                }
+                for (const ch of getRelatedCharsForText(fw, s)) {
+                  const cKey = `characters:${ch.id}`;
+                  if (!seenTargets.has(cKey)) {
+                    seenTargets.add(cKey);
+                    focusPillsArr.push(`<button type="button" class="cross-link-pill cross-link-char" data-jump-view="characters" data-jump-id="${escapeHtml(ch.id)}" data-back-view="daily" data-back-id="${escapeHtml(d.id)}" data-back-label="☀ ${escapeHtml(d.speaker)}">字 ${escapeHtml(ch.character)}</button>`);
+                  }
+                }
+              }
+              const focusPills = focusPillsArr.join('');
               return `
               <div class="card card-hover ${isHighlighted ? 'card-jump-highlight' : ''}" data-card-key="${escapeHtml(cardKey)}" data-card-label="☀ ${escapeHtml(d.speaker)}">
                 <div class="flex-between">
@@ -1727,11 +1772,19 @@ function renderDailyView(root) {
                   </div>
                   <div class="flex-row">
                     <button type="button" class="audio-btn" data-speak="${escapeHtml(d.quote)}">🔊 Listen</button>
+                    <button type="button" class="btn btn-ghost btn-xs" data-edit-daily="${d.id}">Edit</button>
                     <button type="button" class="btn btn-danger-ghost btn-xs" data-del-daily="${d.id}">Delete</button>
                   </div>
                 </div>
                 <div class="quote-box">${highlightChineseQuote(d.quote, s)}</div>
-                ${d.notes ? `<div class="meta-text">${escapeHtml(d.notes)}</div>` : ''}
+                ${
+                  focusPills || extraNotes
+                    ? `<div class="flex-row" style="margin-top:6px;">
+                        ${focusPills}
+                        ${extraNotes ? `<span class="meta-text">${escapeHtml(extraNotes)}</span>` : ''}
+                      </div>`
+                    : ''
+                }
               </div>
               `;
             }).join('')}
@@ -1744,6 +1797,10 @@ function renderDailyView(root) {
   wireJumpButtons(root);
   root.querySelector('#btn-add-daily').addEventListener('click', () => openQuickAddModal('daily'));
   root.querySelectorAll('[data-df]').forEach((b) => b.addEventListener('click', () => { ui.dailySpeakerFilter = b.dataset.df; render(); }));
+  root.querySelectorAll('[data-edit-daily]').forEach((b) => b.addEventListener('click', () => {
+    const d = s.dailyNotes.find((x) => x.id === b.dataset.editDaily);
+    if (d) openQuickAddModal('daily', d);
+  }));
   root.querySelectorAll('[data-del-daily]').forEach((b) => b.addEventListener('click', () => {
     deleteDailyNote(b.dataset.delDaily);
     toast('Daily note deleted.');
@@ -2499,27 +2556,240 @@ function openQuickAddModal(kind, existing = null, prefill = null) {
   }
 
   if (kind === 'daily') {
-    openModal('Add Daily / Family Quote', `
+    const resolveFocusKind = (text, chosenKind) => {
+      if (chosenKind && chosenKind !== 'auto') return chosenKind;
+      const hc = countHanzi(text);
+      if (hc === 1) return 'character';
+      if (hc === 4) return 'chengyu';
+      return 'vocab';
+    };
+    const kindMeta = {
+      character: { label: '字 汉字', full: '字 汉字 Characters', cls: 'cross-link-char' },
+      vocab: { label: '▤ 词汇', full: '▤ Vocabulary 词汇', cls: 'cross-link-vocab' },
+      chengyu: { label: '❝ 成语', full: '❝ 成语 Chengyu', cls: 'cross-link-chengyu' },
+      colloquial: { label: '⚡ 口语', full: '⚡ Colloquial 口语', cls: 'cross-link-colloq' },
+    };
+    const curState = getState();
+    const detectExistingKind = (w) => {
+      if (curState.colloquial.some((x) => x.phrase === w)) return 'colloquial';
+      if (curState.chengyu.some((x) => x.chengyu === w)) return 'chengyu';
+      if (curState.vocab.some((x) => x.word === w)) return 'vocab';
+      if (curState.characters.some((x) => x.character === w || x.word === w)) return 'character';
+      return resolveFocusKind(w, 'auto');
+    };
+    const parsedExisting = parseDailyFocusAndNotes(existing?.notes || '');
+    const initialItems = parsedExisting.focusWords.map((w) => ({
+      text: w,
+      kind: detectExistingKind(w),
+      meaning: '',
+    }));
+
+    openModal(isEdit ? 'Edit Daily / Family Quote' : 'Add Daily / Family Quote', `
       <form id="q-form">
         <div class="grid-2">
-          <div class="form-group"><label class="form-label">Speaker</label><input class="input" id="f-speaker" value="Mom" placeholder="Mom, Dad, Friend, Daily..." /></div>
-          <div class="form-group"><label class="form-label">Date</label><input class="input" id="f-date" placeholder="e.g. 12/15/2026" /></div>
+          <div class="form-group"><label class="form-label">Speaker</label><input class="input" id="f-speaker" value="${escapeHtml(existing?.speaker || 'Mom')}" placeholder="Mom, Dad, Friend, Daily..." /></div>
+          <div class="form-group"><label class="form-label">Date</label><input class="input" id="f-date" value="${escapeHtml(normalizeDateWithYear(existing?.dateLabel || ''))}" placeholder="e.g. 12/18/2026" /></div>
         </div>
-        <div class="form-group"><label class="form-label">Quote *</label><textarea class="textarea" id="f-quote" required></textarea></div>
-        <div class="form-group"><label class="form-label">Notes</label><input class="input" id="f-notes" /></div>
-        <button type="submit" class="btn btn-primary">Save Daily Quote</button>
+        <div class="form-group"><label class="form-label">Quote *</label><textarea class="textarea" id="f-quote" required style="min-height:84px;">${escapeHtml(existing?.quote || '')}</textarea></div>
+
+        <div class="focus-composer">
+          <label class="form-label" style="margin-bottom:6px;">Focus Characters / Words / 成语 / 口语</label>
+          <div class="focus-composer-row">
+            <input class="input" id="f-focus-text" placeholder="e.g. 蒸馏, 馏, 画蛇添足, 拿捏" />
+            <select class="select" id="f-focus-kind">
+              <option value="auto">Auto-detect</option>
+              <option value="character">字 汉字 Character</option>
+              <option value="vocab">▤ Vocabulary 词汇</option>
+              <option value="chengyu">❝ 成语 Chengyu</option>
+              <option value="colloquial">⚡ Colloquial 口语</option>
+            </select>
+            <input class="input" id="f-focus-meaning" placeholder="Meaning (optional)" />
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-add-focus-item">+ Add</button>
+          </div>
+          <div id="focus-live-hint" class="meta-text" style="margin-top:6px;">
+            1 character → <strong>字 汉字</strong> · word → <strong>▤ 词汇</strong> · 4-char idiom → <strong>❝ 成语</strong> · or pick <strong>⚡ 口语</strong> (click any badge to switch).
+          </div>
+          <div class="focus-chip-list" id="focus-chip-list"></div>
+          <label style="display:flex;align-items:center;gap:7px;margin-top:10px;font-size:12.5px;cursor:pointer;">
+            <input type="checkbox" id="f-focus-autosave" checked />
+            <span>Also save focus items directly into <strong>汉字 Characters / Vocabulary 词汇 / 成语 / 口语</strong></span>
+          </label>
+        </div>
+
+        <div class="form-group"><label class="form-label">Extra Notes (optional)</label><input class="input" id="f-notes" value="${escapeHtml(parsedExisting.extraNotes)}" placeholder="Context, who was there, etc." /></div>
+        <button type="submit" class="btn btn-primary">${isEdit ? 'Save Changes' : 'Save Daily Quote & Focus Items'}</button>
       </form>
     `, (body) => {
-      body.querySelector('#q-form').addEventListener('submit', (e) => {
-        e.preventDefault();
-        upsertDailyNote({
-          speaker: body.querySelector('#f-speaker').value.trim() || 'Daily',
-          dateLabel: body.querySelector('#f-date').value.trim(),
-          quote: body.querySelector('#f-quote').value.trim(),
-          notes: body.querySelector('#f-notes').value.trim(),
+      const focusItems = [...initialItems];
+      const textInput = body.querySelector('#f-focus-text');
+      const kindSelect = body.querySelector('#f-focus-kind');
+      const meaningInput = body.querySelector('#f-focus-meaning');
+      const chipList = body.querySelector('#focus-chip-list');
+      const liveHint = body.querySelector('#focus-live-hint');
+
+      const parseDraftInput = () => {
+        const raw = textInput.value.trim();
+        if (!raw) return [];
+        const chosen = kindSelect.value;
+        const meaning = meaningInput.value.trim();
+        return raw
+          .split(/[,，、;；]+/)
+          .map((t) => t.trim())
+          .filter(Boolean)
+          .map((t) => ({ text: t, kind: resolveFocusKind(t, chosen), meaning }));
+      };
+
+      const renderChips = () => {
+        if (!focusItems.length) {
+          chipList.innerHTML = '';
+          return;
+        }
+        chipList.innerHTML = focusItems.map((it, idx) => {
+          const meta = kindMeta[it.kind] || kindMeta.vocab;
+          return `
+            <span class="focus-chip">
+              <strong style="font-family:var(--font-hanzi);">${escapeHtml(it.text)}</strong>
+              ${it.meaning ? `<span class="meta-text">(${escapeHtml(it.meaning)})</span>` : ''}
+              <button type="button" class="focus-chip-type ${meta.cls}" data-cycle-focus="${idx}" title="Click to change destination notebook">${meta.label}</button>
+              <button type="button" class="focus-chip-remove" data-remove-focus="${idx}" aria-label="Remove">×</button>
+            </span>
+          `;
+        }).join('');
+
+        chipList.querySelectorAll('[data-cycle-focus]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const idx = Number(btn.dataset.cycleFocus);
+            const order = ['character', 'vocab', 'chengyu', 'colloquial'];
+            const next = order[(order.indexOf(focusItems[idx].kind) + 1) % order.length];
+            focusItems[idx].kind = next;
+            renderChips();
+          });
         });
+        chipList.querySelectorAll('[data-remove-focus]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            focusItems.splice(Number(btn.dataset.removeFocus), 1);
+            renderChips();
+          });
+        });
+      };
+
+      const updateHint = () => {
+        const draft = parseDraftInput();
+        if (!draft.length) {
+          liveHint.innerHTML = '1 character → <strong>字 汉字</strong> · word → <strong>▤ 词汇</strong> · 4-char idiom → <strong>❝ 成语</strong> · or pick <strong>⚡ 口语</strong> (click any badge to switch).';
+          return;
+        }
+        liveHint.innerHTML = `Ready to file: ${draft.map((d) => `<strong style="font-family:var(--font-hanzi);">${escapeHtml(d.text)}</strong> → <strong>${kindMeta[d.kind].full}</strong>`).join(' · ')}`;
+      };
+
+      const addCurrentInput = () => {
+        const parsed = parseDraftInput();
+        if (!parsed.length) return;
+        for (const item of parsed) {
+          const existingIdx = focusItems.findIndex((x) => x.text === item.text);
+          if (existingIdx >= 0) {
+            focusItems[existingIdx].kind = item.kind;
+            if (item.meaning) focusItems[existingIdx].meaning = item.meaning;
+          } else {
+            focusItems.push(item);
+          }
+        }
+        textInput.value = '';
+        meaningInput.value = '';
+        renderChips();
+        updateHint();
+      };
+
+      renderChips();
+      textInput.addEventListener('input', updateHint);
+      kindSelect.addEventListener('change', updateHint);
+      textInput.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          addCurrentInput();
+        }
+      });
+      body.querySelector('#btn-add-focus-item').addEventListener('click', addCurrentInput);
+
+      body.querySelector('#q-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        addCurrentInput();
+
+        const speaker = body.querySelector('#f-speaker').value.trim() || 'Daily';
+        const dateLabel = normalizeDateWithYear(body.querySelector('#f-date').value.trim());
+        const quote = body.querySelector('#f-quote').value.trim();
+        const extraNotes = body.querySelector('#f-notes').value.trim();
+        const autoSaveFocus = body.querySelector('#f-focus-autosave').checked;
+        const focusWords = focusItems.map((x) => x.text);
+        const notes = formatDailyNotes(focusWords, extraNotes);
+        const srcLabel = `Daily ${dateLabel ? `${dateLabel} ` : ''}(${speaker})`;
+
+        if (isEdit) {
+          updateDailyNote(existing.id, { speaker, dateLabel, quote, notes });
+        } else {
+          upsertDailyNote({ speaker, dateLabel, quote, notes });
+        }
+
+        const filedSummary = [];
+        if (autoSaveFocus && focusItems.length) {
+          for (const fi of focusItems) {
+            if (fi.kind === 'character') {
+              const singleChar = countHanzi(fi.text) === 1 ? fi.text : fi.text[0];
+              upsertCharacter({
+                character: singleChar,
+                word: countHanzi(fi.text) > 1 ? fi.text : '',
+                pinyin: '',
+                meaning: fi.meaning,
+                tag: 'c',
+                source: srcLabel,
+                notes: quote,
+              });
+              filedSummary.push(`${fi.text} → 字 汉字`);
+            } else if (fi.kind === 'chengyu') {
+              upsertChengyu({
+                chengyu: fi.text,
+                pinyin: '',
+                meaning: fi.meaning,
+                example: quote,
+                source: srcLabel,
+              });
+              filedSummary.push(`${fi.text} → ❝ 成语`);
+            } else if (fi.kind === 'colloquial') {
+              upsertColloquial({
+                phrase: fi.text,
+                pinyin: '',
+                meaning: fi.meaning,
+                category: 'Colloquial',
+                example: quote,
+                source: srcLabel,
+              });
+              filedSummary.push(`${fi.text} → ⚡ 口语`);
+            } else {
+              upsertVocab({
+                word: fi.text,
+                pinyin: '',
+                meaning: fi.meaning,
+                tag: 'n',
+                example: quote,
+                source: srcLabel,
+              });
+              filedSummary.push(`${fi.text} → ▤ 词汇`);
+            }
+          }
+        }
+
+        try {
+          await flushSaveNow();
+        } catch (err) {
+          console.warn('[Biji] Cloud flush warning:', err);
+        }
+
         closeModal();
-        toast('Daily quote saved!');
+        toast(
+          filedSummary.length
+            ? `Daily quote saved + filed: ${filedSummary.join(', ')}`
+            : (isEdit ? 'Daily quote updated!' : 'Daily quote saved!')
+        );
         render();
       });
     });
