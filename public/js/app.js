@@ -145,7 +145,7 @@ function openAuthModal() {
   const body = document.getElementById('auth-modal-body');
   body.innerHTML = `
     <p class="meta-text" style="margin-top:0;">
-      Sign in with your same <strong>Cuaderno</strong> email &amp; password to sync all your Chinese notes in the cloud.
+      Sign in with your email &amp; password to sync all your Chinese notes in the cloud.
     </p>
     <form id="auth-form">
       <div class="form-group">
